@@ -35,11 +35,10 @@
   },
   "notifications": {
     "slack": {
-      "enabled": false,
+      "enabled": true,
+      "mode": "instant_dm",
       "includeSkippedComments": true,
-      "includeDecisions": true,
-      "mode": "dm",
-      "note": "Requires a separately configured Slack bot token and recipient Slack user ID; no Slack delivery is active."
+      "includeDecisions": true
     }
   }
 }
