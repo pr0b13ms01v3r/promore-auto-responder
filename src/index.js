@@ -143,7 +143,7 @@ async function notifySafely(env, comment, status, decision = null, error = null,
 // This fails closed if the Durable Object is missing or unavailable.
 async function reserveBeforeMetaSend(env, commentId, action) {
   if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
-  const id = env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions");
+  const id = env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2");
   const ledger = env.PROMORE_COMMENT_LEDGER.get(id);
   const result = await ledger.reserve(String(commentId), action);
   console.log(JSON.stringify({ event: result.reserved ? "meta_action_reserved" : "duplicate_skipped", commentId: String(commentId), action }));
@@ -151,7 +151,7 @@ async function reserveBeforeMetaSend(env, commentId, action) {
 }
 async function markMetaOutcome(env, commentId, action, status) {
   if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
-  const ledger = env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions"));
+  const ledger = env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2"));
   await ledger.mark(String(commentId), action, status);
   console.log(JSON.stringify({ event: "meta_action_outcome", commentId: String(commentId), action, status }));
 }
@@ -267,7 +267,7 @@ async function processEvent(payload, env) {
 
 function diagnosticLedger(env) {
   if (!env.PROMORE_COMMENT_LEDGER) return null;
-  return env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions"));
+  return env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2"));
 }
 async function recordWebhookDiagnostic(env, stage, comments = 0) {
   try {
