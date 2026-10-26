@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "trigger": {
+    "mode": "keyword",
+    "keywords": [
+      "link"
+    ],
+    "caseSensitive": false,
+    "match": "whole_word"
+  },
+  "ai": {
+    "model": "gpt-4.1-mini",
+    "instructions": "You are a helpful assistant for Promore Cosmetics. Determine whether a public reply, private reply, both, or neither is most appropriate. A private reply must be directly relevant to the user's comment, not promotional spam. Do not claim a link exists or invent URLs. Avoid making unsupported product or medical claims. Keep replies concise and friendly. If information is missing, request clarification. Your choice is advisory only; sending requires independent API eligibility checks."
+  },
+  "delivery": {
+    "mode": "dry_run",
+    "allowPublicReplies": false,
+    "allowPrivateReplies": false
+  }
+}
