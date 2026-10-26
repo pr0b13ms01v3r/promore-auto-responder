@@ -4,5 +4,17 @@
   "compatibility_date": "2026-10-26",
   "observability": {
     "enabled": true
-  }
+  },
+  "triggers": {
+    "crons": [
+      "0 * * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "REPORT_DB",
+      "database_name": "promore-report-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ]
 }
