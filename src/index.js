@@ -65,7 +65,12 @@ async function decide(comment, env) {
       store: false
     })
   });
-  if (!response.ok) throw new Error("OpenAI request failed: HTTP " + response.status);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const code = String(body.error?.code ?? "unknown").slice(0, 80);
+    const type = String(body.error?.type ?? "unknown").slice(0, 80);
+    throw new Error("OpenAI request failed: HTTP " + response.status + ", code=" + code + ", type=" + type);
+  }
   const result = await response.json();
   const output = result.output?.flatMap(item => item.content ?? []).find(part => part.type === "output_text")?.text;
   if (!output) throw new Error("OpenAI returned no structured output");
