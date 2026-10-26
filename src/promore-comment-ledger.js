@@ -36,12 +36,34 @@ export class PromoreCommentLedger extends DurableObject {
       throw new Error("Invalid comment ID or action");
     }
     const now = new Date().toISOString();
+    const before = [...this.ctx.storage.sql.exec(
+      "SELECT status, created_at FROM reservations WHERE comment_id = ? AND action = ?",
+      String(commentId), action
+    )][0] ?? null;
     const result = this.ctx.storage.sql.exec(
       "INSERT OR IGNORE INTO reservations (comment_id, action, status, created_at, updated_at) VALUES (?, ?, 'reserved', ?, ?)",
       String(commentId), action, now, now
     );
+    const after = [...this.ctx.storage.sql.exec(
+      "SELECT status, created_at FROM reservations WHERE comment_id = ? AND action = ?",
+      String(commentId), action
+    )][0] ?? null;
     const reserved = result.rowsWritten === 1;
-    return { reserved, status: reserved ? "reserved" : "duplicate" };
+    const diagnostics = {
+      event: "ledger_reservation_diagnostic",
+      commentId: String(commentId),
+      action,
+      existedBefore: Boolean(before),
+      previousStatus: before?.status ?? null,
+      rowsWritten: result.rowsWritten ?? null,
+      rowsWrittenType: typeof result.rowsWritten,
+      existsAfter: Boolean(after),
+      statusAfter: after?.status ?? null,
+      createdByThisAttempt: !before && Boolean(after),
+      classifiedAs: reserved ? "reserved" : "duplicate"
+    };
+    console.log(JSON.stringify(diagnostics));
+    return { reserved, status: reserved ? "reserved" : "duplicate", diagnostics };
   }
 
   async mark(commentId, action, status) {
