@@ -7,8 +7,8 @@ export class PromoreCommentLedger {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS reservations (comment_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (comment_id, action))"
     );
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS webhook_status (stage TEXT PRIMARY KEY, count INTEGER NOT NULL, last_seen TEXT NOT NULL, comment_events INTEGER NOT NULL DEFAULT 0)");
   }
-
 
   // Aggregated webhook diagnostics: never store request bodies, IDs, or secrets.
   async recordWebhook(stage, comments = 0) {
