@@ -2,7 +2,7 @@ import { PromoreCommentLedger } from "./promore-comment-ledger.js";
 export { PromoreCommentLedger };
 import config from "../config/automation.json";
 
-const LOG_VERSION = "202610270244";
+const LOG_VERSION = "202610270245";
 const encoder = new TextEncoder();
 function safeCompare(a, b) {
   if (a.byteLength !== b.byteLength) return false;
@@ -81,9 +81,27 @@ async function decide(comment, env) {
 function escapeSlack(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 1500);
 }
+function postShortcode(permalink) {
+  if (typeof permalink !== "string") return null;
+  const match = permalink.match(/^https:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)(?:[/?#]|$)/);
+  return match?.[1] ?? null;
+}
+async function enrichPostShortcode(env, comment) {
+  comment.postShortcode = postShortcode(comment.permalink);
+  if (comment.postShortcode || !comment.mediaId || !env.META_IG_ACCESS_TOKEN) return;
+  try {
+    const media = await metaCall(env, "/" + encodeURIComponent(String(comment.mediaId)) + "?fields=permalink");
+    comment.postShortcode = postShortcode(media.permalink);
+    if (comment.postShortcode) comment.permalink = media.permalink;
+  } catch (error) {
+    console.warn(JSON.stringify({ version: LOG_VERSION, event: "post_shortcode_lookup_failed", commentId: comment.id, error: String(error.message).slice(0, 150) }));
+  }
+}
 function postLocation(comment) {
-  if (comment.permalink?.startsWith("https://www.instagram.com/")) return "<" + comment.permalink + "|Instagram post>";
-  return comment.mediaId ? "Instagram post ID " + escapeSlack(comment.mediaId) : "Instagram post (link unavailable)";
+  const shortcode = comment.postShortcode ?? postShortcode(comment.permalink);
+  if (!shortcode) return "Instagram post (shortcode unavailable)";
+  const permalink = "https://www.instagram.com/p/" + shortcode + "/";
+  return "<" + permalink + "|Post shortcode: " + shortcode + ">";
 }
 async function sendSlackNotification(env, comment, status, decision = null, error = null, delivery = null) {
   if (!config.notifications?.slack?.enabled) return;
@@ -104,7 +122,7 @@ async function sendSlackNotification(env, comment, status, decision = null, erro
     "📍 *Post:* " + postLocation(comment),
     "🔎 *Keyword check:* " + (status === "skipped" ? "⏭️ No matching link keyword" : "✅ Matched"),
     "🤖 *OpenAI (" + escapeSlack(config.ai.model) + "):* " + (status === "failed" ? "❌ Failed" : status === "skipped" ? "⏭️ Not called" : decision?.status === "skipped" ? "⏭️ " + escapeSlack(decision.reason) : "✅ Draft generated"),
-    "🛡️ *Public link guard:* " + (decision?.reason === "public_link_blocked" ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
+    "🛡️ *Public link guard:* " + (decision?.publicLinkBlocked ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
     "📤 *Instagram public reply:* " + (delivery ? escapeSlack(delivery.public.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
     "✉️ *Instagram private DM:* " + (delivery ? escapeSlack(delivery.private.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
     "🧾 *Deduplication:* " + (attempted ? "✅ Checked before requested sends" : "⏭️ No Meta send attempted"),
@@ -245,21 +263,25 @@ async function processEvent(payload, env) {
   for (const comment of comments) {
     if (!config.enabled) continue;
     if (!matchesTrigger(comment.text, config.trigger)) {
+      await enrichPostShortcode(env, comment);
       await notifySafely(env, comment, "skipped");
-      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_skipped", commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" }));
+      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_skipped", commentId: comment.id, postShortcode: comment.postShortcode ?? null, reason: "no_link_request" }));
       continue;
     }
     try {
+      await enrichPostShortcode(env, comment);
       const decision = await decide(comment, env);
+      // One OpenAI response decides both channels. Sanitize public text without
+      // changing the jointly selected action or discarding the private draft.
       if (decision.publicReply && /https?:\/\/|www\./i.test(decision.publicReply)) {
         decision.publicReply = "";
-        decision.action = decision.action === "both" ? "private" : "none";
-        decision.reason = "public_link_blocked";
+        decision.publicLinkBlocked = true;
       }
+      console.log(JSON.stringify({ version: LOG_VERSION, event: "joint_reply_decision", commentId: comment.id, postShortcode: comment.postShortcode ?? null, action: decision.action ?? null, publicDraftPresent: Boolean(decision.publicReply), privateDraftPresent: Boolean(decision.privateReply) }));
       const delivery = config.delivery.mode === "live" ? await deliverDecision(env, comment, decision) : null;
       await notifySafely(env, comment, "drafted", decision, null, delivery);
       // Do not log personal data or the AI-generated message body.
-      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_decision_processed", mode: config.delivery.mode, commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" }));
+      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_decision_processed", mode: config.delivery.mode, commentId: comment.id, postShortcode: comment.postShortcode ?? null, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" }));
     } catch (error) {
       await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
       console.error(JSON.stringify({ version: LOG_VERSION, event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
