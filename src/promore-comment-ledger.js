@@ -10,7 +10,7 @@ export class PromoreCommentLedger {
   }
 
   async reserve(commentId, action) {
-    if (!/^\\d{1,64}$/.test(String(commentId)) || !["public", "private"].includes(action)) {
+    if (!/^\d{1,64}$/.test(String(commentId)) || !["public", "private"].includes(action)) {
       throw new Error("Invalid comment ID or action");
     }
     const now = new Date().toISOString();
