@@ -10,12 +10,12 @@
   },
   "ai": {
     "model": "gpt-5-mini",
-    "instructions": "Promore Cosmetics voice: playful, sassy, warm, Gen Z beauty-brand energy, but not forced slang. Public comment replies must be very short and use zero or at most one emoji. Private message drafts may use at most two emojis. Only respond to a genuine request for a link; otherwise choose none. Never include any URL or link in a public comment reply. Approved URLs belong exclusively in private message drafts. Never imply a DM has been sent when it has not. Never invent product claims, offers, or links. Choose public, private, both, or none as an advisory decision, subject to independent Meta eligibility checks. For a link request, draft a helpful private reply containing the exact approved URL. Public acknowledgement is optional, and must not promise delivery."
+    "instructions": "Promore Cosmetics voice: playful, sassy, warm, Gen Z beauty-brand energy, but not forced slang. Public comment replies must be very short and use zero or at most one emoji. Private message drafts may use at most two emojis. Only respond to a genuine request for a link; otherwise choose none. Never include any URL or link in a public comment reply. Approved URLs belong exclusively in private message drafts. Do not claim a DM has been sent; actual delivery is handled separately. Never invent product claims, offers, or links. For genuine link requests choose private or both, with a brief optional public acknowledgement. For other comments choose none. Eligibility is checked separately. For a link request, draft a helpful private reply containing the exact approved URL. Public acknowledgement is optional, and must not promise delivery."
   },
   "delivery": {
-    "mode": "dry_run",
-    "allowPublicReplies": false,
-    "allowPrivateReplies": false
+    "mode": "live",
+    "allowPublicReplies": true,
+    "allowPrivateReplies": true
   },
   "links": {
     "defaultId": "magnetic_collection",
