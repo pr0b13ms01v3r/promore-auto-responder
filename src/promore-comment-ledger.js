@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-const LOG_VERSION = "202610270244";
+const LOG_VERSION = "202610270246";
 
 // Durable Object is the authoritative, persistent deduplication ledger.
 // Reservations are intentionally never auto-expired: ambiguous Meta outcomes
