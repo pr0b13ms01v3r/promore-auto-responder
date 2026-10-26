@@ -41,6 +41,11 @@ function commentEvents(payload) {
   }
   return events;
 }
+function selectLink(text) {
+  const lower = text.toLowerCase();
+  const matching = config.links.catalog.filter(item => item.keywords.some(k => lower.includes(k.toLowerCase())));
+  return matching[0] ?? config.links.catalog.find(item => item.id === config.links.defaultId);
+}
 async function decide(comment, env) {
   if (!env.OPENAI_API_KEY) return { status: "skipped", reason: "OPENAI_API_KEY_not_configured" };
   const response = await fetch("https://api.openai.com/v1/responses", {
@@ -49,7 +54,7 @@ async function decide(comment, env) {
     body: JSON.stringify({
       model: config.ai.model,
       instructions: config.ai.instructions + "\nReturn a JSON object with action (public|private|both|none), publicReply, privateReply, and reason. This is a draft only; no messages will be sent.",
-      input: "Comment: " + comment.text,
+      input: "Comment: " + comment.text + "\\nApproved link: " + selectLink(comment.text).url + "\\nNever use any other URL.",
       text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { action: { type: "string", enum: ["public", "private", "both", "none"] }, publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["action", "publicReply", "privateReply", "reason"] } } },
       store: false
     })
