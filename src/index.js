@@ -68,9 +68,18 @@ async function decide(comment, env) {
 async function processEvent(payload, env) {
   const comments = commentEvents(payload);
   for (const comment of comments) {
-    if (!config.enabled || !matchesTrigger(comment.text, config.trigger)) continue;
+    if (!config.enabled) continue;
+    if (!matchesTrigger(comment.text, config.trigger)) {
+      console.log(JSON.stringify({ event: "comment_skipped", commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" }));
+      continue;
+    }
     try {
       const decision = await decide(comment, env);
+      if (decision.publicReply && /https?:\\/\\/|www\\./i.test(decision.publicReply)) {
+        decision.publicReply = "";
+        decision.action = decision.action === "both" ? "private" : "none";
+        decision.reason = "public_link_blocked";
+      }
       // Do not log personal data or the AI-generated message body.
       console.log(JSON.stringify({ event: "dry_run_decision", commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null }));
     } catch (error) {
