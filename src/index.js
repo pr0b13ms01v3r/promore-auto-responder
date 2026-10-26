@@ -1,3 +1,5 @@
+import { PromoreCommentLedger } from "./promore-comment-ledger.js";
+export { PromoreCommentLedger };
 import config from "../config/automation.json";
 
 const encoder = new TextEncoder();
@@ -112,6 +114,24 @@ async function notifySafely(env, comment, status, decision = null) {
   try { await sendSlackNotification(env, comment, status, decision); }
   catch (error) { console.error(JSON.stringify({ event: "slack_notification_failed", commentId: comment.id, error: String(error.message).slice(0, 150) })); }
 }
+
+// Reserve only immediately before a future actual Meta send, never during dry-run.
+// This fails closed if the Durable Object is missing or unavailable.
+async function reserveBeforeMetaSend(env, commentId, action) {
+  if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
+  const id = env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions");
+  const ledger = env.PROMORE_COMMENT_LEDGER.get(id);
+  const result = await ledger.reserve(String(commentId), action);
+  console.log(JSON.stringify({ event: result.reserved ? "meta_action_reserved" : "duplicate_skipped", commentId: String(commentId), action }));
+  return result.reserved;
+}
+async function markMetaOutcome(env, commentId, action, status) {
+  if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
+  const ledger = env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions"));
+  await ledger.mark(String(commentId), action, status);
+  console.log(JSON.stringify({ event: "meta_action_outcome", commentId: String(commentId), action, status }));
+}
+
 async function processEvent(payload, env) {
   const comments = commentEvents(payload);
   for (const comment of comments) {
@@ -141,7 +161,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
-      return Response.json({ ok: true, service: "promore-auto-responder", sendingEnabled: false, trigger: config.trigger });
+      return Response.json({ ok: true, service: "promore-auto-responder", sendingEnabled: false, deduplication: "durable_object_ready_for_future_sends", trigger: config.trigger });
     }
     if (url.pathname !== "/webhook") return new Response("Not Found", { status: 404 });
     if (request.method === "GET") {
