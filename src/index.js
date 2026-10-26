@@ -1,25 +1,77 @@
-const encoder = new TextEncoder();
+import config from "../config/automation.json";
 
+const encoder = new TextEncoder();
 function safeCompare(a, b) {
   if (a.byteLength !== b.byteLength) return false;
   return crypto.subtle.timingSafeEqual(a, b);
 }
-
 async function verifySignature(payload, signature, secret) {
   if (!signature?.startsWith("sha256=") || !secret) return false;
   const hex = signature.slice(7);
   if (!/^[a-f0-9]{64}$/i.test(hex)) return false;
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, payload));
-  const provided = new Uint8Array(hex.match(/.{2}/g).map((x) => parseInt(x, 16)));
-  return safeCompare(digest, provided);
+  return safeCompare(digest, new Uint8Array(hex.match(/.{2}/g).map(x => parseInt(x, 16))));
 }
-
+function matchesTrigger(text, trigger) {
+  if (trigger.mode !== "keyword") return false;
+  const source = trigger.caseSensitive ? text : text.toLowerCase();
+  return trigger.keywords.some(keyword => {
+    const word = trigger.caseSensitive ? keyword : keyword.toLowerCase();
+    if (trigger.match === "substring") return source.includes(word);
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(^|[^a-z0-9])" + escaped + "($|[^a-z0-9])").test(source);
+  });
+}
+function commentEvents(payload) {
+  const events = [];
+  for (const entry of payload.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field !== "comments" && change.field !== "live_comments") continue;
+      const value = change.value ?? {};
+      if (typeof value.text !== "string" || !value.id) continue;
+      events.push({ id: String(value.id), text: value.text, mediaId: value.media?.id ?? null });
+    }
+  }
+  return events;
+}
+async function decide(comment, env) {
+  if (!env.OPENAI_API_KEY) return { status: "skipped", reason: "OPENAI_API_KEY_not_configured" };
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: config.ai.model,
+      instructions: config.ai.instructions + "\nReturn a JSON object with action (public|private|both|none), publicReply, privateReply, and reason. This is a draft only; no messages will be sent.",
+      input: "Comment: " + comment.text,
+      text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { action: { type: "string", enum: ["public", "private", "both", "none"] }, publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["action", "publicReply", "privateReply", "reason"] } } },
+      store: false
+    })
+  });
+  if (!response.ok) throw new Error("OpenAI request failed: HTTP " + response.status);
+  const result = await response.json();
+  const output = result.output?.flatMap(item => item.content ?? []).find(part => part.type === "output_text")?.text;
+  if (!output) throw new Error("OpenAI returned no structured output");
+  return JSON.parse(output);
+}
+async function processEvent(payload, env) {
+  const comments = commentEvents(payload);
+  for (const comment of comments) {
+    if (!config.enabled || !matchesTrigger(comment.text, config.trigger)) continue;
+    try {
+      const decision = await decide(comment, env);
+      // Do not log personal data or the AI-generated message body.
+      console.log(JSON.stringify({ event: "dry_run_decision", commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null }));
+    } catch (error) {
+      console.error(JSON.stringify({ event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
+    }
+  }
+}
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
-      return Response.json({ ok: true, service: "promore-auto-responder", sendingEnabled: false });
+      return Response.json({ ok: true, service: "promore-auto-responder", sendingEnabled: false, trigger: config.trigger });
     }
     if (url.pathname !== "/webhook") return new Response("Not Found", { status: 404 });
     if (request.method === "GET") {
@@ -34,16 +86,12 @@ export default {
       if (!env.META_APP_SECRET) return new Response("Webhook not configured", { status: 503 });
       const buffer = await request.arrayBuffer();
       if (buffer.byteLength > 1024 * 1024) return new Response("Payload too large", { status: 413 });
-      const authenticated = await verifySignature(buffer, request.headers.get("x-hub-signature-256"), env.META_APP_SECRET);
-      if (!authenticated) return new Response("Unauthorized", { status: 401 });
-      try {
-        const event = JSON.parse(new TextDecoder().decode(buffer));
-        console.log(JSON.stringify({ event: "webhook_received", object: event.object, entries: event.entry?.length ?? 0 }));
-      } catch {
-        return new Response("Invalid JSON", { status: 400 });
-      }
-      // Intentional dry run: no public replies or private messages until eligibility rules,
-      // deduplication, permissions and explicit send configuration are implemented.
+      if (!await verifySignature(buffer, request.headers.get("x-hub-signature-256"), env.META_APP_SECRET)) return new Response("Unauthorized", { status: 401 });
+      let event;
+      try { event = JSON.parse(new TextDecoder().decode(buffer)); }
+      catch { return new Response("Invalid JSON", { status: 400 }); }
+      console.log(JSON.stringify({ event: "webhook_received", object: event.object, entries: event.entry?.length ?? 0 }));
+      ctx.waitUntil(processEvent(event, env));
       return new Response("EVENT_RECEIVED", { status: 200 });
     }
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } });
