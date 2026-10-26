@@ -19,3 +19,10 @@ Check `/health`, then comment `Link` on a Reel and inspect Worker logs for `dry_
 
 ## Before enabling sends
 Add persistent comment-ID idempotency, rate-limit handling, per-action policy/eligibility checks for private replies, approved templates/links, and a kill switch. Verify Meta permissions and API behavior in the account's current app mode.
+
+## Durable Object deduplication
+The `PROMORE_COMMENT_LEDGER` binding uses the SQLite-backed `PromoreCommentLedger` class and `promore-ledger-v1` migration. The ledger atomically reserves each `comment_id + action` (public/private) before a future Meta send. Reservations never automatically expire; ambiguous outcomes require manual review. Cloudflare Logs record reservations and duplicates, but are not the deduplication store.
+
+**Current status:** Instagram public replies and private DMs are still disabled. The reservation helper exists but is not yet called by a sending implementation. Do not enable sending without routing *every* Meta public/private API call through `reserveBeforeMetaSend` and marking outcomes. The ledger does not deduplicate Slack notifications.
+
+After GitHub deployment, confirm `/health` and inspect deployment logs for a successful Durable Object migration. Verify the Cloudflare plan supports SQLite-backed Durable Objects.
