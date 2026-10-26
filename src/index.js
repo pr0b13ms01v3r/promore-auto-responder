@@ -161,11 +161,50 @@ async function processEvent(payload, env) {
     }
   }
 }
+
+function diagnosticLedger(env) {
+  if (!env.PROMORE_COMMENT_LEDGER) return null;
+  return env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions"));
+}
+async function recordWebhookDiagnostic(env, stage, comments = 0) {
+  try {
+    const ledger = diagnosticLedger(env);
+    if (ledger) await ledger.recordWebhook(stage, comments);
+    else console.error(JSON.stringify({ event: "webhook_diagnostics_unavailable", reason: "missing_binding" }));
+  } catch (error) {
+    console.error(JSON.stringify({ event: "webhook_diagnostics_failed", stage, error: String(error.message).slice(0, 120) }));
+  }
+}
+async function getHealth(env) {
+  let webhook = { status: "unavailable" };
+  try {
+    const ledger = diagnosticLedger(env);
+    webhook = ledger ? { status: "available", ...await ledger.webhookStatus() } : webhook;
+  } catch (error) {
+    webhook = { status: "unavailable", reason: "diagnostics_read_failed" };
+  }
+  return {
+    ok: true,
+    service: "promore-auto-responder",
+    time: new Date().toISOString(),
+    webhook,
+    configuration: {
+      metaSignatureSecretConfigured: Boolean(env.META_APP_SECRET),
+      metaVerificationTokenConfigured: Boolean(env.META_VERIFY_TOKEN),
+      openaiConfigured: Boolean(env.OPENAI_API_KEY),
+      slackConfigured: Boolean(env.SLACK_BOT_TOKEN && env.SLACK_USER_ID),
+      durableObjectConfigured: Boolean(env.PROMORE_COMMENT_LEDGER)
+    },
+    sendingEnabled: false,
+    trigger: config.trigger
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
-      return Response.json({ ok: true, service: "promore-auto-responder", sendingEnabled: false, deduplication: "durable_object_ready_for_future_sends", trigger: config.trigger });
+      return Response.json(await getHealth(env), { headers: { "Cache-Control": "no-store" } });
     }
     if (url.pathname !== "/webhook") return new Response("Not Found", { status: 404 });
     if (request.method === "GET") {
@@ -177,13 +216,15 @@ export default {
       return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
     }
     if (request.method === "POST") {
-      if (!env.META_APP_SECRET) return new Response("Webhook not configured", { status: 503 });
+      ctx.waitUntil(recordWebhookDiagnostic(env, "received"));
+      if (!env.META_APP_SECRET) { ctx.waitUntil(recordWebhookDiagnostic(env, "missing_secret")); return new Response("Webhook not configured", { status: 503 }); }
       const buffer = await request.arrayBuffer();
-      if (buffer.byteLength > 1024 * 1024) return new Response("Payload too large", { status: 413 });
-      if (!await verifySignature(buffer, request.headers.get("x-hub-signature-256"), env.META_APP_SECRET)) return new Response("Unauthorized", { status: 401 });
+      if (buffer.byteLength > 1024 * 1024) { ctx.waitUntil(recordWebhookDiagnostic(env, "oversized")); return new Response("Payload too large", { status: 413 }); }
+      if (!await verifySignature(buffer, request.headers.get("x-hub-signature-256"), env.META_APP_SECRET)) { ctx.waitUntil(recordWebhookDiagnostic(env, "rejected_signature")); return new Response("Unauthorized", { status: 401 }); }
       let event;
       try { event = JSON.parse(new TextDecoder().decode(buffer)); }
-      catch { return new Response("Invalid JSON", { status: 400 }); }
+      catch { ctx.waitUntil(recordWebhookDiagnostic(env, "invalid_json")); return new Response("Invalid JSON", { status: 400 }); }
+      ctx.waitUntil(recordWebhookDiagnostic(env, "verified", commentEvents(event).length));
       console.log(JSON.stringify({ event: "webhook_received", object: event.object, entries: event.entry?.length ?? 0 }));
       ctx.waitUntil(processEvent(event, env));
       return new Response("EVENT_RECEIVED", { status: 200 });
