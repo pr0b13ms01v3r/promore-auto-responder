@@ -179,7 +179,10 @@ async function metaCall(env, path, body = null) {
 }
 async function verifyCommentEligibility(env, comment) {
   if (!/^\d{1,64}$/.test(comment.id) || !/^\d{1,64}$/.test(String(env.META_IG_USER_ID))) throw new Error("Invalid Instagram identifiers");
-  if (comment.accountId !== String(env.META_IG_USER_ID)) throw new Error("Webhook account does not match configured Instagram account");
+  if (comment.accountId !== String(env.META_IG_USER_ID)) {
+    console.warn(JSON.stringify({ event: "instagram_account_id_mismatch", webhookEntryId: comment.accountId, configuredInstagramUserId: String(env.META_IG_USER_ID), commentId: comment.id }));
+    throw new Error("Webhook account does not match configured Instagram account");
+  }
   if (comment.field !== "comments") throw new Error("Live comments require separate broadcast eligibility; skipped");
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
   if (String(data.id) !== comment.id || !data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
