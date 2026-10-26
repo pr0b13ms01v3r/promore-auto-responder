@@ -90,7 +90,10 @@ async function sendSlackNotification(env, comment, status, decision = null, erro
     console.warn(JSON.stringify({ event: "slack_notification_unavailable", commentId: comment.id, reason: "missing_credentials" }));
     return;
   }
-  const state = status === "failed" ? "❌ Failed" : status === "skipped" || decision?.status === "skipped" ? "⏭️ Skipped" : "✅ Draft ready";
+  const attempted = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "sent" || value === "failed_uncertain" || value === "duplicate");
+  const sent = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "sent");
+  const failed = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "failed_uncertain");
+  const state = status === "failed" || failed ? "❌ Delivery failed or uncertain" : status === "skipped" || decision?.status === "skipped" ? "⏭️ Skipped" : sent ? "✅ Instagram message sent" : attempted ? "⏭️ Already processed" : delivery ? "⏸️ No Instagram message sent" : "📝 Draft only";
   const lines = [
     "*💄 Promore | Instagram comment report*",
     "*Overall:* " + state,
@@ -100,9 +103,10 @@ async function sendSlackNotification(env, comment, status, decision = null, erro
     "🔎 *Keyword check:* " + (status === "skipped" ? "⏭️ No matching link keyword" : "✅ Matched"),
     "🤖 *OpenAI (" + escapeSlack(config.ai.model) + "):* " + (status === "failed" ? "❌ Failed" : status === "skipped" ? "⏭️ Not called" : decision?.status === "skipped" ? "⏭️ " + escapeSlack(decision.reason) : "✅ Draft generated"),
     "🛡️ *Public link guard:* " + (decision?.reason === "public_link_blocked" ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
-    "📤 *Instagram public reply:* " + (delivery ? escapeSlack(delivery.public.status) : "⏸️ Not sent (dry-run)"),
-    "✉️ *Instagram private DM:* " + (delivery ? escapeSlack(delivery.private.status) : "⏸️ Not sent (dry-run)"),
-    "🧾 *Deduplication:* " + (delivery ? "✅ Checked before requested sends" : "⏭️ Not invoked (no Meta sends)"),
+    "📤 *Instagram public reply:* " + (delivery ? escapeSlack(delivery.public.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
+    "✉️ *Instagram private DM:* " + (delivery ? escapeSlack(delivery.private.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
+    "🧾 *Deduplication:* " + (attempted ? "✅ Checked before requested sends" : "⏭️ No Meta send attempted"),
+    "⚙️ *Delivery mode:* " + escapeSlack(config.delivery.mode),
     "🔔 *Slack:* 📬 Sending this report"
   ];
   if (decision && !decision.status) {
@@ -206,7 +210,10 @@ async function sendMetaAction(env, comment, action, text) {
 }
 async function deliverDecision(env, comment, decision) {
   const result = { public: { status: "not_requested" }, private: { status: "not_requested" } };
-  if (!liveReady(env)) return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
+  if (!liveReady(env)) {
+    console.error(JSON.stringify({ event: "live_delivery_not_ready", metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }));
+    return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
+  }
   if (!["public", "private", "both", "none"].includes(decision.action)) throw new Error("Invalid AI action");
   if (decision.action === "none") return result;
   await verifyCommentEligibility(env, comment);
@@ -249,7 +256,7 @@ async function processEvent(payload, env) {
       const delivery = config.delivery.mode === "live" ? await deliverDecision(env, comment, decision) : null;
       await notifySafely(env, comment, "drafted", decision, null, delivery);
       // Do not log personal data or the AI-generated message body.
-      console.log(JSON.stringify({ event: "dry_run_decision", commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null }));
+      console.log(JSON.stringify({ event: "comment_decision_processed", mode: config.delivery.mode, commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" }));
     } catch (error) {
       await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
       console.error(JSON.stringify({ event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
@@ -290,7 +297,9 @@ async function getHealth(env) {
       slackConfigured: Boolean(env.SLACK_BOT_TOKEN && env.SLACK_USER_ID),
       durableObjectConfigured: Boolean(env.PROMORE_COMMENT_LEDGER)
     },
+    deliveryMode: config.delivery.mode,
     sendingEnabled: liveReady(env),
+    metaSendingCredentialsConfigured: Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID),
     trigger: config.trigger
   };
 }
