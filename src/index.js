@@ -160,7 +160,7 @@ async function markMetaOutcome(env, commentId, action, status) {
 const META_API_VERSION = "v25.0";
 const META_BASE = "https://graph.instagram.com/" + META_API_VERSION;
 function liveReady(env) {
-  return config.delivery.mode === "live" && Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID && env.PROMORE_COMMENT_LEDGER);
+  return config.delivery.mode === "live" && Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID && env.META_IG_WEBHOOK_ACCOUNT_ID && env.PROMORE_COMMENT_LEDGER);
 }
 function validMessage(text, allowLink = false) {
   return typeof text === "string" && text.trim().length > 0 && text.length <= 1000 &&
@@ -183,9 +183,10 @@ async function metaCall(env, path, body = null) {
 }
 async function verifyCommentEligibility(env, comment) {
   if (!/^\d{1,64}$/.test(comment.id) || !/^\d{1,64}$/.test(String(env.META_IG_USER_ID))) throw new Error("Invalid Instagram identifiers");
-  if (comment.accountId !== String(env.META_IG_USER_ID)) {
-    console.warn(JSON.stringify({ event: "instagram_account_id_mismatch", webhookEntryId: comment.accountId, configuredInstagramUserId: String(env.META_IG_USER_ID), commentId: comment.id }));
-    throw new Error("Webhook account does not match configured Instagram account");
+  if (!/^\d{1,64}$/.test(String(env.META_IG_WEBHOOK_ACCOUNT_ID ?? ""))) throw new Error("META_IG_WEBHOOK_ACCOUNT_ID is missing or invalid");
+  if (comment.accountId !== String(env.META_IG_WEBHOOK_ACCOUNT_ID)) {
+    console.warn(JSON.stringify({ event: "instagram_account_id_mismatch", webhookEntryId: comment.accountId, configuredWebhookAccountId: String(env.META_IG_WEBHOOK_ACCOUNT_ID), configuredInstagramUserId: String(env.META_IG_USER_ID), commentId: comment.id }));
+    throw new Error("Webhook account does not match configured Instagram webhook account");
   }
   if (comment.field !== "comments") throw new Error("Live comments require separate broadcast eligibility; skipped");
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
@@ -211,7 +212,7 @@ async function sendMetaAction(env, comment, action, text) {
 async function deliverDecision(env, comment, decision) {
   const result = { public: { status: "not_requested" }, private: { status: "not_requested" } };
   if (!liveReady(env)) {
-    console.error(JSON.stringify({ event: "live_delivery_not_ready", metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }));
+    console.error(JSON.stringify({ event: "live_delivery_not_ready", metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }));
     return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
   }
   if (!["public", "private", "both", "none"].includes(decision.action)) throw new Error("Invalid AI action");
@@ -300,6 +301,7 @@ async function getHealth(env) {
     deliveryMode: config.delivery.mode,
     sendingEnabled: liveReady(env),
     metaSendingCredentialsConfigured: Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID),
+    webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID),
     trigger: config.trigger
   };
 }
