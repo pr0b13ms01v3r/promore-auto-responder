@@ -1,8 +1,10 @@
+import { DurableObject } from "cloudflare:workers";
 // Durable Object is the authoritative, persistent deduplication ledger.
 // Reservations are intentionally never auto-expired: ambiguous Meta outcomes
 // must be reviewed rather than risk a second customer-facing send.
-export class PromoreCommentLedger {
-  constructor(ctx) {
+export class PromoreCommentLedger extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
     this.ctx = ctx;
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS reservations (comment_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (comment_id, action))"
