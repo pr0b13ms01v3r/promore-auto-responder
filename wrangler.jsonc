@@ -4,5 +4,21 @@
   "compatibility_date": "2026-10-26",
   "observability": {
     "enabled": true
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PROMORE_COMMENT_LEDGER",
+        "class_name": "PromoreCommentLedger"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "promore-ledger-v1",
+      "new_sqlite_classes": [
+        "PromoreCommentLedger"
+      ]
+    }
+  ]
 }
