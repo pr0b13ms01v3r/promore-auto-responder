@@ -4,7 +4,7 @@
 
 | File | Responsibility |
 | --- | --- |
-| `src/index.js` | HTTP routing, signature validation, comment extraction, keyword matching, AI decisions, Instagram delivery, Slack reporting, and health checks. |
+| `src/index.js` | HTTP routing, signature validation, comment extraction, keyword matching, joint AI drafts, Instagram delivery, Slack reporting, and health checks. |
 | `src/promore-comment-ledger.js` | SQLite-backed reservation and webhook diagnostic RPC methods. |
 | `src/logging.js` | Shared log version and structured logging helper. |
 | `config/automation.json` | Brand instructions, triggers, links, delivery switches, and Slack switch. |
@@ -25,8 +25,8 @@ flowchart TD
     F --> H{Automation enabled and keyword matches?}
     H -->|Disabled| I[Stop processing]
     H -->|No match| J[Slack skip report and log]
-    H -->|Match| K[OpenAI structured decision]
-    K --> L[Public URL guard]
+    H -->|Match| K[OpenAI drafts both replies]
+    K --> L[Sanitize public URL]
     L --> M{Live mode and delivery prerequisites?}
     M -->|No| N[Draft or missing-prerequisite outcome]
     M -->|Yes| O[Check account and comment eligibility]
@@ -48,28 +48,28 @@ Valid JSON is inspected for `entry[].changes[]` with `field` equal to `comments`
 
 When `enabled` is false, processing stops before keyword checks or notifications. Otherwise each comment is checked against the configured keywords. Case-insensitive matching lowercases the source and keyword. Substring mode accepts any occurrence; whole-word mode requires the neighboring characters to be absent or outside ASCII letters and digits. For example, `LINK!` matches the default trigger, while `blinking` does not. Underscores and non-ASCII letters count as boundaries under this existing rule.
 
-Unmatched comments generate a skip log and, when enabled and configured, a Slack report. They do not call OpenAI or Instagram.
+Unmatched comments generate a skip log and, when enabled and configured, a Slack report. They do not call OpenAI or send Instagram messages. A Meta media lookup can still run to enrich the post shortcode.
 
 Link selection chooses the first catalog entry whose keyword appears anywhere in the comment, ignoring case. Without a match, it uses the entry matching `links.defaultId`. This is separate from the trigger check. A valid default catalog entry is required.
 
 ## OpenAI decision
 
-A matching comment calls `https://api.openai.com/v1/responses` with the configured model, brand instructions, comment text, and selected approved URL. The request uses `store: false` and a strict JSON schema with four required fields:
+Before drafting or reporting a skipped comment, post enrichment extracts the shortcode from an Instagram post/reel/TV permalink. If unavailable and a media ID and token exist, it fetches the media permalink from Instagram. Lookup failures are logged and do not stop processing. Slack displays a canonical post URL and shortcode, or an unavailable message.
 
-- `action`: `public`, `private`, `both`, or `none`.
+A matching comment calls `https://api.openai.com/v1/responses` with the configured model, brand instructions, comment text, and selected approved URL. The request uses `store: false` and a strict JSON schema with three required fields:
 - `publicReply`: public reply draft.
 - `privateReply`: private message draft.
 - `reason`: explanation of the decision.
 
-A missing API key produces a skipped decision. HTTP errors, missing structured output, or invalid output JSON enter the per-comment failure handler. The AI prompt describes draft generation; the application independently decides whether those drafts are delivered based on configuration and eligibility.
+Every keyword match requests both drafts in this single API call. The Worker sets `action` to `both` after parsing; AI output cannot select a channel or skip a match. A missing API key, HTTP error, missing structured output, or invalid output JSON enters the per-comment failure handler. Delivery remains subject to configuration and eligibility.
 
-Before delivery, a public draft containing `http://`, `https://`, or `www.` is cleared and the reason becomes `public_link_blocked`. An action of `both` becomes `private`; any other action becomes `none`. This exact existing rule is retained.
+Before delivery, a public draft containing `http://`, `https://`, or `www.` is cleared and `publicLinkBlocked` is set for reporting. Both actions remain requested; delivery substitutes the public fallback and retains the private draft.
 
 ## Instagram delivery
 
 Only `delivery.mode === "live"` invokes delivery. The initial readiness gate requires the Meta access token, sending user ID, expected webhook account ID, and Durable Object binding. Missing prerequisites produce `not_sent` results. This gate does not validate credentials, permissions, the AI key, or comment eligibility.
 
-A valid `none` action returns without an eligibility lookup. Other actions require:
+Both channels are requested for every matching comment. Before delivery, the Worker requires:
 
 1. Numeric comment and configured account IDs of 1–64 digits.
 2. Exact equality between the webhook entry account and `META_IG_WEBHOOK_ACCOUNT_ID`.
@@ -78,7 +78,7 @@ A valid `none` action returns without an eligibility lookup. Other actions requi
 5. A non-self comment when the author ID is available.
 6. A parseable timestamp younger than seven days and no more than five minutes into the future.
 
-The eligibility check applies before either requested action, including public-only decisions. It is a local guard and does not replace Meta's permission or policy enforcement.
+The eligibility check applies before either requested action, even when configuration permits only public replies. It is a local guard and does not replace Meta's permission or policy enforcement.
 
 Private delivery runs first when requested and allowed. A draft must be nonempty, at most 1,000 characters, include the exact selected URL, and have no additional HTTP(S) URL after that URL is removed. Otherwise a fixed message containing the selected URL is used.
 
@@ -117,7 +117,7 @@ Application logs retain their event names and version through `logging.js`. They
 
 The cleanup removes unused Slack settings, an unread send-response flag, unused ledger return metadata, duplicate log construction, repeated ledger lookup code, the second comment-extraction pass, and an unnecessary link-match array. Reservation SQL no longer performs a redundant post-insert lookup or reports cumulative `rowsWritten` debugging metrics. The inherited Durable Object context is used directly.
 
-Keyword modes, dry-run support, per-action switches, live-comment ingestion, guards, health fields, diagnostics, and the ledger remain because they are active behavior or supported configuration paths. The cleanup does not change the live configuration, external request shapes, AI instructions, database schema, or existing deduplication identity.
+Keyword modes, dry-run support, per-action switches, live-comment ingestion, guards, health fields, diagnostics, and the ledger remain because they are active behavior or supported configuration paths. The cleanup preserves the live configuration, database schema, and existing deduplication identity. Before production push, newer main-branch changes were merged: one AI call now drafts both mandatory channels, and reports use post shortcodes. These upstream behavior changes and their updated schema/instructions are retained and covered by regression tests.
 
 ## Validation and operational limits
 

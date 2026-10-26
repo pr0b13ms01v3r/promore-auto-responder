@@ -64,6 +64,7 @@ async function worker(t, options = {}) {
         return Response.json({ ok: true, channel: { id: "D_LOCAL" } });
       }
       if (url.host === "graph.instagram.com") {
+        if (url.searchParams.get("fields") === "permalink") return Response.json({ permalink: "https://www.instagram.com/reel/LOOKUP_123/" });
         if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: "456" }, ...options.eligibility });
         if (options.metaFailure) return Response.json({ error: { code: 1 } }, { status: 500 });
         return Response.json({ id: "sent-fixture" });
@@ -81,7 +82,7 @@ async function worker(t, options = {}) {
     });
     return response;
   };
-  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text } }] }] }));
+  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: extra.media } }] }] }));
   const sends = () => calls.filter(c => c.url.host === "graph.instagram.com" && c.method === "POST");
   return { mf, calls, fetch, health, post, comment, sends };
 }
@@ -117,6 +118,8 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   assert.equal(w.sends()[1].url.pathname, "/v25.0/100/replies");
   const ai = w.calls.find(c => c.url.host === "api.openai.com");
   assert.ok(ai.body.input.includes(approvedLink));
+  assert.deepEqual(ai.body.text.format.schema.required, ["publicReply", "privateReply", "reason"]);
+  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 1);
   const report = w.calls.find(c => c.url.pathname === "/api/chat.postMessage");
   assert.ok(report.body.text.includes("Instagram message sent"));
   await w.comment();
@@ -127,21 +130,23 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   assert.equal(w.calls.filter(c => c.url.pathname === "/api/chat.postMessage").length, 3, "skips and duplicates still notify Slack");
 });
 
-test("public link guard keeps the private action and removes the public action", async t => {
+test("public link guard keeps both actions and replaces the unsafe public draft", async t => {
   const w = await worker(t, { decision: { action: "both", publicReply: "Visit https://example.com", privateReply: "Here: " + approvedLink, reason: "test" } });
   await w.comment();
-  assert.equal(w.sends().length, 1);
+  assert.equal(w.sends().length, 2);
   assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
+  assert.equal(w.sends()[1].body.message, "Thanks for your comment! 💖");
 });
 
-test("unapproved private URLs fall back to the approved link; public-only replies do not promise a DM", async t => {
+test("unapproved private URLs fall back to the approved link; AI cannot disable either channel", async t => {
   const w = await worker(t, { decision: { action: "both", publicReply: "Thanks!", privateReply: approvedLink + " https://example.com", reason: "test" } });
   await w.comment();
   assert.equal(w.sends()[0].body.message.text, "Here's the link you asked for: " + approvedLink);
   const publicOnly = await worker(t, { decision: { action: "public", publicReply: "I sent a DM", privateReply: "", reason: "test" } });
   await publicOnly.comment();
-  assert.equal(publicOnly.sends().length, 1);
-  assert.equal(publicOnly.sends()[0].body.message, "Thanks for your comment! 💖");
+  assert.equal(publicOnly.sends().length, 2);
+  assert.equal(publicOnly.sends()[0].body.message.text, "Here's the link you asked for: " + approvedLink);
+  assert.equal(publicOnly.sends()[1].body.message, "I sent a DM");
 });
 
 test("uncertain Meta failures remain reserved and are not retried", async t => {
@@ -165,13 +170,13 @@ test("eligibility gates reject other accounts, live comments, self-comments, and
   }
 });
 
-test("missing credentials, AI errors, action none, and Slack failures preserve isolation", async t => {
+test("missing credentials, AI errors, and Slack failures preserve isolation", async t => {
   const missing = await worker(t, { bindings: { META_APP_SECRET: "" } });
   assert.equal((await missing.post("{}")).status, 503);
   assert.equal((await missing.health()).webhook.events.missing_secret.count, 1);
   for (const options of [
     { bindings: { OPENAI_API_KEY: "" } }, { bindings: { META_IG_ACCESS_TOKEN: "" } },
-    { aiFailure: true }, { decision: { action: "none", publicReply: "", privateReply: "", reason: "no request" } }
+    { aiFailure: true }
   ]) {
     const w = await worker(t, options);
     assert.equal((await w.comment()).status, 200);
@@ -218,4 +223,19 @@ test("reservations remain exclusive under concurrency and survive runtime restar
   const saved = restored.PROMORE_COMMENT_LEDGER.get(restored.PROMORE_COMMENT_LEDGER.idFromName("test-concurrent"));
   assert.equal((await saved.reserve("900", "private")).reserved, false);
   assert.equal((await saved.reserve("900", "public")).reserved, false);
+});
+
+
+test("post shortcodes use webhook links or media lookups without extra AI calls", async t => {
+  const w = await worker(t);
+  await w.comment("301", "Link", { media: { id: "400", permalink: "https://www.instagram.com/reel/DIRECT_123/" } });
+  await w.comment("302", "Link", { media: { id: "401" } });
+  await w.comment("303", "Nice!", { media: { id: "402" } });
+  const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
+  assert.ok(reports[0].body.text.includes("Post shortcode: DIRECT_123"));
+  assert.ok(reports[1].body.text.includes("Post shortcode: LOOKUP_123"));
+  assert.ok(reports[2].body.text.includes("Post shortcode: LOOKUP_123"));
+  assert.equal(w.calls.filter(c => c.url.searchParams.get("fields") === "permalink").length, 2);
+  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 2);
+  assert.equal(w.sends().length, 4);
 });

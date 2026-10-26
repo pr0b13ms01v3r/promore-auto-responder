@@ -53,15 +53,15 @@ function selectLink(text) {
   return matching ?? config.links.catalog.find(item => item.id === config.links.defaultId);
 }
 async function decide(comment, env) {
-  if (!env.OPENAI_API_KEY) return { status: "skipped", reason: "OPENAI_API_KEY_not_configured" };
+  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY_not_configured");
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { Authorization: "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: config.ai.model,
-      instructions: config.ai.instructions + "\nReturn a JSON object with action (public|private|both|none), publicReply, privateReply, and reason. This is a draft only; no messages will be sent.",
+      instructions: config.ai.instructions + "\nReturn one JSON object containing publicReply, privateReply, and reason. Both drafts are mandatory; the Worker sends both channels after validation.",
       input: "Comment: " + comment.text + "\nApproved link: " + selectLink(comment.text).url + "\nNever use any other URL.",
-      text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { action: { type: "string", enum: ["public", "private", "both", "none"] }, publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["action", "publicReply", "privateReply", "reason"] } } },
+      text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["publicReply", "privateReply", "reason"] } } },
       store: false
     })
   });
@@ -74,15 +74,33 @@ async function decide(comment, env) {
   const result = await response.json();
   const output = result.output?.flatMap(item => item.content ?? []).find(part => part.type === "output_text")?.text;
   if (!output) throw new Error("OpenAI returned no structured output");
-  return JSON.parse(output);
+  return { ...JSON.parse(output), action: "both" };
 }
 
 function escapeSlack(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 1500);
 }
+function postShortcode(permalink) {
+  if (typeof permalink !== "string") return null;
+  const match = permalink.match(/^https:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)(?:[/?#]|$)/);
+  return match?.[1] ?? null;
+}
+async function enrichPostShortcode(env, comment) {
+  comment.postShortcode = postShortcode(comment.permalink);
+  if (comment.postShortcode || !comment.mediaId || !env.META_IG_ACCESS_TOKEN) return;
+  try {
+    const media = await metaCall(env, "/" + encodeURIComponent(String(comment.mediaId)) + "?fields=permalink");
+    comment.postShortcode = postShortcode(media.permalink);
+    if (comment.postShortcode) comment.permalink = media.permalink;
+  } catch (error) {
+    log("post_shortcode_lookup_failed", { commentId: comment.id, error: String(error.message).slice(0, 150) }, "warn");
+  }
+}
 function postLocation(comment) {
-  if (comment.permalink?.startsWith("https://www.instagram.com/")) return "<" + comment.permalink + "|Instagram post>";
-  return comment.mediaId ? "Instagram post ID " + escapeSlack(comment.mediaId) : "Instagram post (link unavailable)";
+  const shortcode = comment.postShortcode ?? postShortcode(comment.permalink);
+  if (!shortcode) return "Instagram post (shortcode unavailable)";
+  const permalink = "https://www.instagram.com/p/" + shortcode + "/";
+  return "<" + permalink + "|Post shortcode: " + shortcode + ">";
 }
 async function sendSlackNotification(env, comment, status, decision = null, error = null, delivery = null) {
   if (!config.notifications?.slack?.enabled) return;
@@ -104,7 +122,7 @@ async function sendSlackNotification(env, comment, status, decision = null, erro
     "📍 *Post:* " + postLocation(comment),
     "🔎 *Keyword check:* " + (status === "skipped" ? "⏭️ No matching link keyword" : "✅ Matched"),
     "🤖 *OpenAI (" + escapeSlack(config.ai.model) + "):* " + (status === "failed" ? "❌ Failed" : status === "skipped" ? "⏭️ Not called" : decision?.status === "skipped" ? "⏭️ " + escapeSlack(decision.reason) : "✅ Draft generated"),
-    "🛡️ *Public link guard:* " + (decision?.reason === "public_link_blocked" ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
+    "🛡️ *Public link guard:* " + (decision?.publicLinkBlocked ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
     "📤 *Instagram public reply:* " + (delivery ? escapeSlack(delivery.public.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
     "✉️ *Instagram private DM:* " + (delivery ? escapeSlack(delivery.private.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
     "🧾 *Deduplication:* " + (attempted ? "✅ Checked before requested sends" : "⏭️ No Meta send attempted"),
@@ -212,20 +230,17 @@ async function deliverDecision(env, comment, decision) {
     log("live_delivery_not_ready", { metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }, "error");
     return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
   }
-  if (!["public", "private", "both", "none"].includes(decision.action)) throw new Error("Invalid AI action");
-  if (decision.action === "none") return result;
+  // Every matching trigger requests both channels; AI never selects channels.
   await verifyCommentEligibility(env, comment);
   const link = selectLink(comment.text)?.url;
-  const wantsPrivate = decision.action === "private" || decision.action === "both";
-  const wantsPublic = decision.action === "public" || decision.action === "both";
-  if (wantsPrivate && config.delivery.allowPrivateReplies) {
+  if (config.delivery.allowPrivateReplies) {
     // Never send an AI-invented URL. Private reply must include the exact approved link.
     const privateText = validMessage(decision.privateReply, true) && link && decision.privateReply.includes(link) &&
       !(/https?:\/\/[^\s<>]+/gi.test(decision.privateReply.replaceAll(link, "")))
       ? decision.privateReply : "Here's the link you asked for: " + link;
     result.private = await sendMetaAction(env, comment, "private", privateText);
   }
-  if (wantsPublic && config.delivery.allowPublicReplies) {
+  if (config.delivery.allowPublicReplies) {
     const publicText = validMessage(decision.publicReply) ? decision.publicReply : "Thanks for your comment! 💖";
     // Do not imply DM delivery unless private action actually succeeded.
     const safeText = result.private.status === "sent" ? publicText :
@@ -239,21 +254,25 @@ async function processComments(comments, env) {
   if (!config.enabled) return;
   for (const comment of comments) {
     if (!matchesTrigger(comment.text, config.trigger)) {
+      await enrichPostShortcode(env, comment);
       await notifySafely(env, comment, "skipped");
-      log("comment_skipped", { commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" });
+      log("comment_skipped", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, reason: "no_link_request" });
       continue;
     }
     try {
+      await enrichPostShortcode(env, comment);
       const decision = await decide(comment, env);
+      // One OpenAI response drafts both messages; channel selection is fixed to both.
+      // Sanitize public text without discarding the private draft.
       if (decision.publicReply && /https?:\/\/|www\./i.test(decision.publicReply)) {
         decision.publicReply = "";
-        decision.action = decision.action === "both" ? "private" : "none";
-        decision.reason = "public_link_blocked";
+        decision.publicLinkBlocked = true;
       }
+      log("joint_reply_drafts", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, action: decision.action ?? null, publicDraftPresent: Boolean(decision.publicReply), privateDraftPresent: Boolean(decision.privateReply) });
       const delivery = config.delivery.mode === "live" ? await deliverDecision(env, comment, decision) : null;
       await notifySafely(env, comment, "drafted", decision, null, delivery);
       // Do not log personal data or the AI-generated message body.
-      log("comment_decision_processed", { mode: config.delivery.mode, commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" });
+      log("comment_decision_processed", { mode: config.delivery.mode, commentId: comment.id, postShortcode: comment.postShortcode ?? null, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" });
     } catch (error) {
       await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
       log("decision_failed", { commentId: comment.id, message: String(error.message).slice(0, 150) }, "error");

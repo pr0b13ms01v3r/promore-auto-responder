@@ -1,6 +1,6 @@
 # Promore Auto Responder
 
-A Cloudflare Worker that verifies Instagram webhooks, matches comment keywords, asks OpenAI for a reply decision, and can send Instagram public replies and private messages. A SQLite Durable Object prevents repeated sends for the same comment and action. Slack DMs report the outcome.
+A Cloudflare Worker that verifies Instagram webhooks, matches comment keywords, asks OpenAI to draft both replies in one call, and can send Instagram public replies and private messages. A SQLite Durable Object prevents repeated sends for the same comment and action. Slack DMs report the outcome.
 
 **The checked-in configuration uses `delivery.mode: "live"` and permits both public and private replies.** With the required credentials and binding, it can send real messages. Set the mode to `"dry-run"` for drafts without Instagram sends. Slack notifications still run in dry-run mode when configured.
 
@@ -42,7 +42,7 @@ Unused Slack `mode`, `includeSkippedComments`, and `includeDecisions` settings w
 | --- | --- |
 | `META_VERIFY_TOKEN` | Match Meta's webhook subscription verification token. |
 | `META_APP_SECRET` | Verify incoming POST bodies with HMAC-SHA256. |
-| `OPENAI_API_KEY` | Generate structured reply decisions through the Responses API. |
+| `OPENAI_API_KEY` | Generate both reply drafts through one Responses API call. |
 | `META_IG_ACCESS_TOKEN` | Authenticate Instagram Graph API requests. |
 | `META_IG_USER_ID` | Instagram account used for sending and self-comment detection. |
 | `META_IG_WEBHOOK_ACCOUNT_ID` | Expected webhook entry account ID; checked separately from the sending account ID. |
@@ -75,4 +75,4 @@ Deploy only after checking the delivery mode, account IDs, approved URLs, permis
 
 After deployment, check `/health`, the migration result, and structured logs such as `webhook_received`, `comment_skipped`, `comment_decision_processed`, `meta_action_reserved`, `duplicate_skipped`, `meta_action_outcome`, and `decision_failed`. A 200 webhook response acknowledges ingestion, not successful delivery. `sendingEnabled` reports a configuration gate, not verified API access.
 
-Reservations never expire automatically. Investigate `reserved` and `failed_uncertain` records before any manual recovery: a send may have succeeded even when its outcome could not be confirmed. Slack reports and OpenAI calls are not deduplicated. There is no automatic retry queue or rate-limit backoff.
+Reservations never expire automatically. Investigate `reserved` and `failed_uncertain` records before any manual recovery: a send may have succeeded even when its outcome could not be confirmed. Slack reports and OpenAI calls are not deduplicated. There is no automatic retry queue or rate-limit backoff. Every keyword match requests both channels; AI does not choose channels or skip matched comments. Per-action configuration switches still apply.
