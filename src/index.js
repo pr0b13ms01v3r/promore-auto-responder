@@ -5,7 +5,11 @@ import config from "../config/automation.json";
 const encoder = new TextEncoder();
 function safeCompare(a, b) {
   if (a.byteLength !== b.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(a, b);
+  const left = new Uint8Array(a);
+  const right = new Uint8Array(b);
+  let difference = 0;
+  for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i];
+  return difference === 0;
 }
 async function verifySignature(payload, signature, secret) {
   if (!signature?.startsWith("sha256=") || !secret) return false;
