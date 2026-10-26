@@ -1,8 +1,7 @@
-import { PromoreCommentLedger } from "./promore-comment-ledger.js";
-export { PromoreCommentLedger };
+export { PromoreCommentLedger } from "./promore-comment-ledger.js";
+import { log, LOG_VERSION } from "./logging.js";
 import config from "../config/automation.json";
 
-const LOG_VERSION = "202610270244";
 const encoder = new TextEncoder();
 function safeCompare(a, b) {
   if (a.byteLength !== b.byteLength) return false;
@@ -50,8 +49,8 @@ function commentEvents(payload) {
 }
 function selectLink(text) {
   const lower = text.toLowerCase();
-  const matching = config.links.catalog.filter(item => item.keywords.some(k => lower.includes(k.toLowerCase())));
-  return matching[0] ?? config.links.catalog.find(item => item.id === config.links.defaultId);
+  const matching = config.links.catalog.find(item => item.keywords.some(k => lower.includes(k.toLowerCase())));
+  return matching ?? config.links.catalog.find(item => item.id === config.links.defaultId);
 }
 async function decide(comment, env) {
   if (!env.OPENAI_API_KEY) return { status: "skipped", reason: "OPENAI_API_KEY_not_configured" };
@@ -88,12 +87,13 @@ function postLocation(comment) {
 async function sendSlackNotification(env, comment, status, decision = null, error = null, delivery = null) {
   if (!config.notifications?.slack?.enabled) return;
   if (!env.SLACK_BOT_TOKEN || !env.SLACK_USER_ID) {
-    console.warn(JSON.stringify({ version: LOG_VERSION, event: "slack_notification_unavailable", commentId: comment.id, reason: "missing_credentials" }));
+    log("slack_notification_unavailable", { commentId: comment.id, reason: "missing_credentials" }, "warn");
     return;
   }
-  const attempted = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "sent" || value === "failed_uncertain" || value === "duplicate");
-  const sent = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "sent");
-  const failed = delivery && [delivery.public?.status, delivery.private?.status].some(value => value === "failed_uncertain");
+  const deliveryStatuses = [delivery?.public?.status, delivery?.private?.status];
+  const attempted = deliveryStatuses.some(value => ["sent", "failed_uncertain", "duplicate"].includes(value));
+  const sent = deliveryStatuses.includes("sent");
+  const failed = deliveryStatuses.includes("failed_uncertain");
   const state = status === "failed" || failed ? "❌ Delivery failed or uncertain" : status === "skipped" || decision?.status === "skipped" ? "⏭️ Skipped" : sent ? "✅ Instagram message sent" : attempted ? "⏭️ Already processed" : delivery ? "⏸️ No Instagram message sent" : "📝 Draft only";
   const lines = [
     "*💄 Promore | Instagram comment report*",
@@ -134,33 +134,28 @@ async function sendSlackNotification(env, comment, status, decision = null, erro
   });
   const result = await posted.json();
   if (!posted.ok || !result.ok) throw new Error("Slack message failed: " + (result.error ?? posted.status));
-  console.log(JSON.stringify({ version: LOG_VERSION, event: "slack_notification_sent", commentId: comment.id, status }));
+  log("slack_notification_sent", { commentId: comment.id, status });
 }
 async function notifySafely(env, comment, status, decision = null, error = null, delivery = null) {
   try { await sendSlackNotification(env, comment, status, decision, error, delivery); }
-  catch (failure) { console.error(JSON.stringify({ version: LOG_VERSION, event: "slack_notification_failed", commentId: comment.id, error: String(failure.message).slice(0, 150) })); }
+  catch (failure) { log("slack_notification_failed", { commentId: comment.id, error: String(failure.message).slice(0, 150) }, "error"); }
 }
 
-// Reserve only immediately before a future actual Meta send, never during dry-run.
+// Reserve only immediately before an actual Meta send, never during dry-run.
 // This fails closed if the Durable Object is missing or unavailable.
 async function reserveBeforeMetaSend(env, commentId, action) {
-  if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
-  const id = env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2");
-  const ledger = env.PROMORE_COMMENT_LEDGER.get(id);
+  const ledger = commentLedger(env);
   const result = await ledger.reserve(String(commentId), action);
-  console.log(JSON.stringify({ version: LOG_VERSION, event: result.reserved ? "meta_action_reserved" : "duplicate_skipped", commentId: String(commentId), action }));
+  log(result.reserved ? "meta_action_reserved" : "duplicate_skipped", { commentId: String(commentId), action });
   return result.reserved;
 }
 async function markMetaOutcome(env, commentId, action, status) {
-  if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
-  const ledger = env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2"));
+  const ledger = commentLedger(env);
   await ledger.mark(String(commentId), action, status);
-  console.log(JSON.stringify({ version: LOG_VERSION, event: "meta_action_outcome", commentId: String(commentId), action, status }));
+  log("meta_action_outcome", { commentId: String(commentId), action, status });
 }
 
-
-const META_API_VERSION = "v25.0";
-const META_BASE = "https://graph.instagram.com/" + META_API_VERSION;
+const META_BASE = "https://graph.instagram.com/v25.0";
 function liveReady(env) {
   return config.delivery.mode === "live" && Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID && env.META_IG_WEBHOOK_ACCOUNT_ID && env.PROMORE_COMMENT_LEDGER);
 }
@@ -187,7 +182,7 @@ async function verifyCommentEligibility(env, comment) {
   if (!/^\d{1,64}$/.test(comment.id) || !/^\d{1,64}$/.test(String(env.META_IG_USER_ID))) throw new Error("Invalid Instagram identifiers");
   if (!/^\d{1,64}$/.test(String(env.META_IG_WEBHOOK_ACCOUNT_ID ?? ""))) throw new Error("META_IG_WEBHOOK_ACCOUNT_ID is missing or invalid");
   if (comment.accountId !== String(env.META_IG_WEBHOOK_ACCOUNT_ID)) {
-    console.warn(JSON.stringify({ version: LOG_VERSION, event: "instagram_account_id_mismatch", webhookEntryId: comment.accountId, configuredWebhookAccountId: String(env.META_IG_WEBHOOK_ACCOUNT_ID), configuredInstagramUserId: String(env.META_IG_USER_ID), commentId: comment.id }));
+    log("instagram_account_id_mismatch", { webhookEntryId: comment.accountId, configuredWebhookAccountId: String(env.META_IG_WEBHOOK_ACCOUNT_ID), configuredInstagramUserId: String(env.META_IG_USER_ID), commentId: comment.id }, "warn");
     throw new Error("Webhook account does not match configured Instagram webhook account");
   }
   if (comment.field !== "comments") throw new Error("Live comments require separate broadcast eligibility; skipped");
@@ -201,11 +196,11 @@ async function sendMetaAction(env, comment, action, text) {
   const reserved = await reserveBeforeMetaSend(env, comment.id, action);
   if (!reserved) return { status: "duplicate" };
   try {
-    const data = action === "public"
-      ? await metaCall(env, "/" + encodeURIComponent(comment.id) + "/replies", { message: text })
-      : await metaCall(env, "/" + encodeURIComponent(String(env.META_IG_USER_ID)) + "/messages", { recipient: { comment_id: comment.id }, message: { text } });
+    await (action === "public"
+      ? metaCall(env, "/" + encodeURIComponent(comment.id) + "/replies", { message: text })
+      : metaCall(env, "/" + encodeURIComponent(String(env.META_IG_USER_ID)) + "/messages", { recipient: { comment_id: comment.id }, message: { text } }));
     await markMetaOutcome(env, comment.id, action, "sent");
-    return { status: "sent", responseIdPresent: Boolean(data.id || data.message_id) };
+    return { status: "sent" };
   } catch (error) {
     await markMetaOutcome(env, comment.id, action, "failed_uncertain");
     return { status: "failed_uncertain", error: String(error.message).slice(0, 250) };
@@ -214,7 +209,7 @@ async function sendMetaAction(env, comment, action, text) {
 async function deliverDecision(env, comment, decision) {
   const result = { public: { status: "not_requested" }, private: { status: "not_requested" } };
   if (!liveReady(env)) {
-    console.error(JSON.stringify({ version: LOG_VERSION, event: "live_delivery_not_ready", metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }));
+    log("live_delivery_not_ready", { metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }, "error");
     return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
   }
   if (!["public", "private", "both", "none"].includes(decision.action)) throw new Error("Invalid AI action");
@@ -240,13 +235,12 @@ async function deliverDecision(env, comment, decision) {
   return result;
 }
 
-async function processEvent(payload, env) {
-  const comments = commentEvents(payload);
+async function processComments(comments, env) {
+  if (!config.enabled) return;
   for (const comment of comments) {
-    if (!config.enabled) continue;
     if (!matchesTrigger(comment.text, config.trigger)) {
       await notifySafely(env, comment, "skipped");
-      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_skipped", commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" }));
+      log("comment_skipped", { commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" });
       continue;
     }
     try {
@@ -259,32 +253,32 @@ async function processEvent(payload, env) {
       const delivery = config.delivery.mode === "live" ? await deliverDecision(env, comment, decision) : null;
       await notifySafely(env, comment, "drafted", decision, null, delivery);
       // Do not log personal data or the AI-generated message body.
-      console.log(JSON.stringify({ version: LOG_VERSION, event: "comment_decision_processed", mode: config.delivery.mode, commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" }));
+      log("comment_decision_processed", { mode: config.delivery.mode, commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" });
     } catch (error) {
       await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
-      console.error(JSON.stringify({ version: LOG_VERSION, event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
+      log("decision_failed", { commentId: comment.id, message: String(error.message).slice(0, 150) }, "error");
     }
   }
 }
 
-function diagnosticLedger(env) {
-  if (!env.PROMORE_COMMENT_LEDGER) return null;
+function commentLedger(env) {
+  if (!env.PROMORE_COMMENT_LEDGER) throw new Error("Promore ledger binding unavailable");
   return env.PROMORE_COMMENT_LEDGER.get(env.PROMORE_COMMENT_LEDGER.idFromName("promore-comment-actions-test-v2"));
 }
 async function recordWebhookDiagnostic(env, stage, comments = 0) {
   try {
-    const ledger = diagnosticLedger(env);
-    if (ledger) await ledger.recordWebhook(stage, comments);
-    else console.error(JSON.stringify({ version: LOG_VERSION, event: "webhook_diagnostics_unavailable", reason: "missing_binding" }));
+    if (env.PROMORE_COMMENT_LEDGER) await commentLedger(env).recordWebhook(stage, comments);
+    else log("webhook_diagnostics_unavailable", { reason: "missing_binding" }, "error");
   } catch (error) {
-    console.error(JSON.stringify({ version: LOG_VERSION, event: "webhook_diagnostics_failed", stage, error: String(error.message).slice(0, 120) }));
+    log("webhook_diagnostics_failed", { stage, error: String(error.message).slice(0, 120) }, "error");
   }
 }
 async function getHealth(env) {
   let webhook = { status: "unavailable" };
   try {
-    const ledger = diagnosticLedger(env);
-    webhook = ledger ? { status: "available", ...await ledger.webhookStatus() } : webhook;
+    if (env.PROMORE_COMMENT_LEDGER) {
+      webhook = { status: "available", ...await commentLedger(env).webhookStatus() };
+    }
   } catch (error) {
     webhook = { status: "unavailable", reason: "diagnostics_read_failed" };
   }
@@ -333,9 +327,10 @@ export default {
       let event;
       try { event = JSON.parse(new TextDecoder().decode(buffer)); }
       catch { ctx.waitUntil(recordWebhookDiagnostic(env, "invalid_json")); return new Response("Invalid JSON", { status: 400 }); }
-      ctx.waitUntil(recordWebhookDiagnostic(env, "verified", commentEvents(event).length));
-      console.log(JSON.stringify({ version: LOG_VERSION, event: "webhook_received", object: event.object, entries: event.entry?.length ?? 0 }));
-      ctx.waitUntil(processEvent(event, env));
+      const comments = commentEvents(event);
+      ctx.waitUntil(recordWebhookDiagnostic(env, "verified", comments.length));
+      log("webhook_received", { object: event.object, entries: event.entry?.length ?? 0 });
+      ctx.waitUntil(processComments(comments, env));
       return new Response("EVENT_RECEIVED", { status: 200 });
     }
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } });

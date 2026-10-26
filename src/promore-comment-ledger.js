@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-const LOG_VERSION = "202610270244";
+import { log } from "./logging.js";
 
 // Durable Object is the authoritative, persistent deduplication ledger.
 // Reservations are intentionally never auto-expired: ambiguous Meta outcomes
@@ -7,7 +7,6 @@ const LOG_VERSION = "202610270244";
 export class PromoreCommentLedger extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.ctx = ctx;
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS reservations (comment_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (comment_id, action))"
     );
@@ -38,39 +37,23 @@ export class PromoreCommentLedger extends DurableObject {
       throw new Error("Invalid comment ID or action");
     }
     const now = new Date().toISOString();
-    const before = [...this.ctx.storage.sql.exec(
-      "SELECT status, created_at FROM reservations WHERE comment_id = ? AND action = ?",
+    // Synchronous SQLite calls do not yield: another reservation cannot interleave.
+    // Read the existing row instead of relying on cumulative rowsWritten metrics.
+    const existing = this.ctx.storage.sql.exec(
+      "SELECT 1 FROM reservations WHERE comment_id = ? AND action = ?",
       String(commentId), action
-    )][0] ?? null;
-    const result = this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO reservations (comment_id, action, status, created_at, updated_at) VALUES (?, ?, 'reserved', ?, ?)",
-      String(commentId), action, now, now
-    );
-    const after = [...this.ctx.storage.sql.exec(
-      "SELECT status, created_at FROM reservations WHERE comment_id = ? AND action = ?",
-      String(commentId), action
-    )][0] ?? null;
-    // rowsWritten is cumulative in Cloudflare SQLite, not the insert count.
-    // These synchronous SQL calls run without yielding, so checking before/after
-    // correctly distinguishes a new reservation from an existing one.
-    const reserved = !before && Boolean(after);
-    if (!after) throw new Error("Reservation missing after insert");
-    const diagnostics = {
-      event: "ledger_reservation_diagnostic",
-      version: LOG_VERSION,
-      commentId: String(commentId),
-      action,
-      existedBefore: Boolean(before),
-      previousStatus: before?.status ?? null,
-      rowsWritten: result.rowsWritten ?? null,
-      rowsWrittenType: typeof result.rowsWritten,
-      existsAfter: Boolean(after),
-      statusAfter: after?.status ?? null,
-      createdByThisAttempt: reserved,
-      classifiedAs: reserved ? "reserved" : "duplicate"
-    };
-    console.log(JSON.stringify(diagnostics));
-    return { reserved, status: reserved ? "reserved" : "duplicate", diagnostics };
+    ).toArray().length > 0;
+    if (!existing) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO reservations (comment_id, action, status, created_at, updated_at) VALUES (?, ?, 'reserved', ?, ?)",
+        String(commentId), action, now, now
+      );
+    }
+    log("ledger_reservation_diagnostic", {
+      commentId: String(commentId), action, createdByThisAttempt: !existing,
+      classifiedAs: existing ? "duplicate" : "reserved"
+    });
+    return { reserved: !existing };
   }
 
   async mark(commentId, action, status) {

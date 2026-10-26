@@ -35,10 +35,7 @@
   },
   "notifications": {
     "slack": {
-      "enabled": true,
-      "mode": "instant_dm",
-      "includeSkippedComments": true,
-      "includeDecisions": true
+      "enabled": true
     }
   }
 }

@@ -1,28 +1,78 @@
 # Promore Auto Responder
 
-Webhook ingestion + configurable keyword matching + OpenAI reply recommendations.
+A Cloudflare Worker that verifies Instagram webhooks, matches comment keywords, asks OpenAI for a reply decision, and can send Instagram public replies and private messages. A SQLite Durable Object prevents repeated sends for the same comment and action. Slack DMs report the outcome.
 
-**All outbound messaging is disabled.** This is a dry-run implementation only.
+**The checked-in configuration uses `delivery.mode: "live"` and permits both public and private replies.** With the required credentials and binding, it can send real messages. Set the mode to `"dry-run"` for drafts without Instagram sends. Slack notifications still run in dry-run mode when configured.
+
+See [Working.md](Working.md) for the request flow, delivery rules, persistence, and limitations.
+
+## Development
+
+Use Node.js 24 and npm (validated with Node 24.19.0 and npm 11.9.0).
+
+```sh
+npm ci
+npm test
+npm run dev -- --local
+```
+
+Wrangler emulates the Worker and its SQLite Durable Object locally. State is stored in ignored `.wrangler/`. Optional environment flags for isolated cloud development are `CLOUDFLARE_CF_FETCH_ENABLED=false` (skip unused Request.cf metadata retrieval) and `WRANGLER_SEND_METRICS=false`.
+
+Create an ignored `.dev.vars` file only when credentials are needed. Do not commit secrets. No production credentials are needed for the test suite: outbound APIs are mocked, and tests use disposable SQLite storage.
 
 ## Configuration
-Edit `config/automation.json`. Currently matches the whole word `link` without case sensitivity. Set `match` to `substring` to match within other words. AI chooses `public`, `private`, `both`, or `none` as an advisory recommendation. No sends occur.
 
-## Cloudflare secrets
-- `META_VERIFY_TOKEN`: custom webhook verification string
-- `META_APP_SECRET`: Meta app secret for signature verification
-- `OPENAI_API_KEY`: OpenAI API key, required to produce AI recommendations
+Edit `config/automation.json`; Wrangler bundles it into the Worker, so changes require a rebuild/deployment.
 
-Never commit secrets.
+| Setting | Behavior |
+| --- | --- |
+| `enabled` | Master switch for processing comments, including Slack reports. Webhook validation and diagnostic counters still run. |
+| `trigger` | Keyword mode, whole-word or substring matching, and optional case sensitivity. Currently matches `link`, ignoring case. |
+| `ai` | OpenAI model and brand instructions. Currently `gpt-5-mini`. |
+| `delivery.mode` | Only `live` attempts Instagram delivery. Use `dry-run` to generate drafts. |
+| `delivery.allowPublicReplies` / `allowPrivateReplies` | Permit each action independently. |
+| `links` | Approved URL catalog and default ID. First keyword-matching entry wins; otherwise the default entry is used. Keep a valid default. |
+| `notifications.slack.enabled` | Enable Slack reports for skipped comments, decisions, and failures. |
 
-## Testing
-Check `/health`, then comment `Link` on a Reel and inspect Worker logs for `dry_run_decision`. Comments not matching the trigger are ignored. No response is posted or sent.
+Unused Slack `mode`, `includeSkippedComments`, and `includeDecisions` settings were removed: they never controlled behavior. Slack delivery remains an instant DM with reports for both skipped and processed comments.
 
-## Before enabling sends
-Add persistent comment-ID idempotency, rate-limit handling, per-action policy/eligibility checks for private replies, approved templates/links, and a kill switch. Verify Meta permissions and API behavior in the account's current app mode.
+## Credentials and bindings
 
-## Durable Object deduplication
-The `PROMORE_COMMENT_LEDGER` binding uses the SQLite-backed `PromoreCommentLedger` class and `promore-ledger-v1` migration. The ledger atomically reserves each `comment_id + action` (public/private) before a future Meta send. Reservations never automatically expire; ambiguous outcomes require manual review. Cloudflare Logs record reservations and duplicates, but are not the deduplication store.
+| Name | Purpose |
+| --- | --- |
+| `META_VERIFY_TOKEN` | Match Meta's webhook subscription verification token. |
+| `META_APP_SECRET` | Verify incoming POST bodies with HMAC-SHA256. |
+| `OPENAI_API_KEY` | Generate structured reply decisions through the Responses API. |
+| `META_IG_ACCESS_TOKEN` | Authenticate Instagram Graph API requests. |
+| `META_IG_USER_ID` | Instagram account used for sending and self-comment detection. |
+| `META_IG_WEBHOOK_ACCOUNT_ID` | Expected webhook entry account ID; checked separately from the sending account ID. |
+| `SLACK_BOT_TOKEN` | Open a DM and post reports. Requires suitable Slack permissions. |
+| `SLACK_USER_ID` | Recipient of Slack DM reports. |
+| `PROMORE_COMMENT_LEDGER` | Wrangler-managed Durable Object binding, configured in `wrangler.jsonc`. |
 
-**Current status:** Instagram public replies and private DMs are still disabled. The reservation helper exists but is not yet called by a sending implementation. Do not enable sending without routing *every* Meta public/private API call through `reserveBeforeMetaSend` and marking outcomes. The ledger does not deduplicate Slack notifications.
+For deployment, store sensitive values as Cloudflare Worker secrets, for example `npx wrangler secret put META_APP_SECRET`. Configure account and recipient IDs as Worker variables or secrets. Cloudflare authentication is also required to deploy. Outbound HTTPS destinations are `api.openai.com`, `graph.instagram.com`, and `slack.com`.
 
-After GitHub deployment, confirm `/health` and inspect deployment logs for a successful Durable Object migration. Verify the Cloudflare plan supports SQLite-backed Durable Objects.
+## Routes and verification
+
+| Request | Result |
+| --- | --- |
+| `GET /health` | Configuration presence, delivery readiness, trigger settings, and persisted webhook diagnostic counts. No secret values are returned. |
+| `GET /webhook` | Return `hub.challenge` when subscription mode and verification token match; otherwise 403. |
+| `POST /webhook` | Validate the body and signature, schedule processing, and return `EVENT_RECEIVED`. |
+
+POST failures return 503 for a missing app secret, 413 for a body over 1 MiB, 401 for an invalid signature, or 400 for invalid JSON. Unknown paths return 404; unsupported webhook methods return 405.
+
+`npm test` builds the Worker and exercises routing, signatures, keyword matching, reply guards, API failure handling, dry-run/action switches, Slack reports, concurrent reservations, and persistence across runtime restart. It does not contact external APIs.
+
+## Deployment and operations
+
+```sh
+npx wrangler deploy --dry-run
+npm run deploy
+```
+
+Deploy only after checking the delivery mode, account IDs, approved URLs, permissions, and credentials. The SQLite-backed Durable Object class and `promore-ledger-v1` migration are already configured; the Cloudflare plan must support them.
+
+After deployment, check `/health`, the migration result, and structured logs such as `webhook_received`, `comment_skipped`, `comment_decision_processed`, `meta_action_reserved`, `duplicate_skipped`, `meta_action_outcome`, and `decision_failed`. A 200 webhook response acknowledges ingestion, not successful delivery. `sendingEnabled` reports a configuration gate, not verified API access.
+
+Reservations never expire automatically. Investigate `reserved` and `failed_uncertain` records before any manual recovery: a send may have succeeded even when its outcome could not be confirmed. Slack reports and OpenAI calls are not deduplicated. There is no automatic retry queue or rate-limit backoff.
