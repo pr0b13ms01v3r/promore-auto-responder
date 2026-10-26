@@ -82,7 +82,7 @@ async function sendSlackNotification(env, comment, status, decision = null) {
     return;
   }
   const location = postLocation(comment);
-  let message = '*Promore comment activity*\\nComment "' + escapeSlack(comment.text) + '" on ' + location;
+  let message = '*Promore comment activity*\nComment "' + escapeSlack(comment.text) + '" on ' + location;
   if (status === "skipped") {
     message += " was not responded to (no link request).";
   } else if (status === "failed") {
@@ -91,8 +91,8 @@ async function sendSlackNotification(env, comment, status, decision = null) {
     message += " was not responded to (" + escapeSlack(decision.reason) + ").";
   } else {
     message += " was *drafted, not sent* (dry-run).";
-    message += '\\nPublic reply draft: "' + escapeSlack(decision?.publicReply || "None") + '"';
-    message += '\\nDM draft: "' + escapeSlack(decision?.privateReply || "None") + '"';
+    message += '\nPublic reply draft: "' + escapeSlack(decision?.publicReply || "None") + '"';
+    message += '\nDM draft: "' + escapeSlack(decision?.privateReply || "None") + '"';
   }
   const open = await fetch("https://slack.com/api/conversations.open", {
     method: "POST",
