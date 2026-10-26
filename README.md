@@ -1,15 +1,21 @@
 # Promore Auto Responder
 
-Cloudflare Worker for Meta comment webhook intake. **Dry-run only:** this version never sends public replies or private messages.
+Webhook ingestion + configurable keyword matching + OpenAI reply recommendations.
 
-## Setup
+**All outbound messaging is disabled.** This is a dry-run implementation only.
 
-1. Configure Cloudflare secrets: `META_VERIFY_TOKEN` (a random value you generate) and `META_APP_SECRET` (from Meta App settings). Do not commit credentials.
-2. Deploy from connected production branch or run `npm install && npm run deploy`.
-3. In Meta configure callback URL `https://<your-worker-url>/webhook` and paste the same `META_VERIFY_TOKEN` as the Verify token.
-4. Once Meta verification succeeds, subscribe the relevant comment webhook and enable the account-level subscription according to Meta's setup instructions.
-5. Check `/health` for a readiness response. Signed POST webhooks are validated and acknowledged but not acted upon.
+## Configuration
+Edit `config/automation.json`. Currently matches the whole word `link` without case sensitivity. Set `match` to `substring` to match within other words. AI chooses `public`, `private`, `both`, or `none` as an advisory recommendation. No sends occur.
 
-## Safety
+## Cloudflare secrets
+- `META_VERIFY_TOKEN`: custom webhook verification string
+- `META_APP_SECRET`: Meta app secret for signature verification
+- `OPENAI_API_KEY`: OpenAI API key, required to produce AI recommendations
 
-No outbound API calls or auto-replies are implemented. Before enabling sends, add account-specific rules, comment-id deduplication, rate limits, an explicit allow-list/kill switch, and eligible private-reply window checks. Store tokens in Cloudflare secrets, never GitHub.
+Never commit secrets.
+
+## Testing
+Check `/health`, then comment `Link` on a Reel and inspect Worker logs for `dry_run_decision`. Comments not matching the trigger are ignored. No response is posted or sent.
+
+## Before enabling sends
+Add persistent comment-ID idempotency, rate-limit handling, per-action policy/eligibility checks for private replies, approved templates/links, and a kill switch. Verify Meta permissions and API behavior in the account's current app mode.
