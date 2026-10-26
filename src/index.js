@@ -19,8 +19,14 @@ function matchesTrigger(text, trigger) {
   return trigger.keywords.some(keyword => {
     const word = trigger.caseSensitive ? keyword : keyword.toLowerCase();
     if (trigger.match === "substring") return source.includes(word);
-    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp("(^|[^a-z0-9])" + escaped + "($|[^a-z0-9])").test(source);
+    let at = source.indexOf(word);
+    while (at !== -1) {
+      const before = at === 0 ? "" : source[at - 1];
+      const after = source[at + word.length] ?? "";
+      if ((!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after))) return true;
+      at = source.indexOf(word, at + 1);
+    }
+    return false;
   });
 }
 function commentEvents(payload) {
