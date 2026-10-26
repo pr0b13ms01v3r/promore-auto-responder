@@ -9,6 +9,26 @@ export class PromoreCommentLedger {
     );
   }
 
+
+  // Aggregated webhook diagnostics: never store request bodies, IDs, or secrets.
+  async recordWebhook(stage, comments = 0) {
+    if (!["received", "verified", "rejected_signature", "invalid_json", "oversized", "missing_secret"].includes(stage)) {
+      throw new Error("Invalid webhook diagnostic stage");
+    }
+    const now = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO webhook_status (stage, count, last_seen, comment_events) VALUES (?, 1, ?, ?) ON CONFLICT(stage) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen, comment_events = comment_events + excluded.comment_events",
+      stage, now, Math.max(0, Number(comments) || 0)
+    );
+    return { ok: true };
+  }
+
+  async webhookStatus() {
+    const rows = [...this.ctx.storage.sql.exec("SELECT stage, count, last_seen, comment_events FROM webhook_status")];
+    const events = Object.fromEntries(rows.map(row => [row.stage, { count: row.count, lastSeen: row.last_seen, commentEvents: row.comment_events }]));
+    return { events, lastWebhookAttempt: events.received?.lastSeen ?? null, lastVerifiedWebhook: events.verified?.lastSeen ?? null };
+  }
+
   async reserve(commentId, action) {
     if (!/^\d{1,64}$/.test(String(commentId)) || !["public", "private"].includes(action)) {
       throw new Error("Invalid comment ID or action");
