@@ -65,11 +65,60 @@ async function decide(comment, env) {
   if (!output) throw new Error("OpenAI returned no structured output");
   return JSON.parse(output);
 }
+
+async function recordComment(env, comment, status, reason, action = null) {
+  if (!env.REPORT_DB) {
+    console.warn(JSON.stringify({ event: "report_storage_unconfigured", commentId: comment.id }));
+    return;
+  }
+  await env.REPORT_DB.prepare(
+    "INSERT OR IGNORE INTO comment_activity (comment_id, media_id, comment_text, status, reason, suggested_action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(comment.id, comment.mediaId, comment.text.slice(0, 500), status, reason, action, new Date().toISOString()).run();
+}
+async function sendHourlyReport(env) {
+  if (!config.notifications?.slack?.enabled) return;
+  if (!env.REPORT_DB || !env.SLACK_BOT_TOKEN || !env.SLACK_USER_ID) {
+    console.error("Slack report missing REPORT_DB, SLACK_BOT_TOKEN or SLACK_USER_ID");
+    return;
+  }
+  const now = new Date();
+  const end = new Date(Math.floor(now.getTime() / 3600000) * 3600000).toISOString();
+  const start = new Date(Date.parse(end) - 3600000).toISOString();
+  const { results } = await env.REPORT_DB.prepare(
+    "SELECT comment_id, comment_text, status, reason, suggested_action FROM comment_activity WHERE created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT 100"
+  ).bind(start, end).all();
+  const counts = {};
+  for (const row of results) counts[row.status] = (counts[row.status] ?? 0) + 1;
+  const lines = results.map(row => {
+    const sanitized = row.comment_text.replace(/[<>]/g, "").replace(/\\s+/g, " ").slice(0, 160);
+    return "• " + row.status + " (" + (row.reason ?? row.suggested_action ?? "—") + "): " + sanitized;
+  });
+  const report = "*Promore hourly comment report*\\n" + start + " – " + end +
+    "\\n" + (results.length ? Object.entries(counts).map(([k,v]) => k + ": " + v).join(" | ") : "No comments recorded") +
+    (lines.length ? "\\n" + lines.join("\\n") : "") +
+    (results.length === 100 ? "\\nShowing first 100 comments; see Cloudflare for more." : "") +
+    "\\n_Reply sending is still disabled._";
+  const opened = await fetch("https://slack.com/api/conversations.open", {
+    method: "POST", headers: { Authorization: "Bearer " + env.SLACK_BOT_TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ users: env.SLACK_USER_ID })
+  });
+  const channel = await opened.json();
+  if (!opened.ok || !channel.ok || !channel.channel?.id) throw new Error("Slack DM open failed: " + (channel.error ?? opened.status));
+  const posted = await fetch("https://slack.com/api/chat.postMessage", {
+    method: "POST", headers: { Authorization: "Bearer " + env.SLACK_BOT_TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ channel: channel.channel.id, text: report })
+  });
+  const result = await posted.json();
+  if (!posted.ok || !result.ok) throw new Error("Slack report failed: " + (result.error ?? posted.status));
+  console.log(JSON.stringify({ event: "hourly_report_sent", start, end, rows: results.length }));
+}
+
 async function processEvent(payload, env) {
   const comments = commentEvents(payload);
   for (const comment of comments) {
     if (!config.enabled) continue;
     if (!matchesTrigger(comment.text, config.trigger)) {
+      await recordComment(env, comment, "skipped", "no_link_request");
       console.log(JSON.stringify({ event: "comment_skipped", commentId: comment.id, mediaId: comment.mediaId, reason: "no_link_request" }));
       continue;
     }
@@ -80,14 +129,19 @@ async function processEvent(payload, env) {
         decision.action = decision.action === "both" ? "private" : "none";
         decision.reason = "public_link_blocked";
       }
+      await recordComment(env, comment, decision.status === "skipped" ? "skipped" : "drafted", decision.reason ?? null, decision.action ?? null);
       // Do not log personal data or the AI-generated message body.
       console.log(JSON.stringify({ event: "dry_run_decision", commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null }));
     } catch (error) {
+      await recordComment(env, comment, "failed", "ai_error").catch(() => {});
       console.error(JSON.stringify({ event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
     }
   }
 }
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sendHourlyReport(env));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
