@@ -160,7 +160,7 @@ function liveReady(env) {
 }
 function validMessage(text, allowLink = false) {
   return typeof text === "string" && text.trim().length > 0 && text.length <= 1000 &&
-    (allowLink || !/https?:\\/\\/|www\\./i.test(text));
+    (allowLink || !/https?:\/\/|www\./i.test(text));
 }
 async function metaCall(env, path, body = null) {
   const response = await fetch(META_BASE + path, {
@@ -178,7 +178,7 @@ async function metaCall(env, path, body = null) {
   return data;
 }
 async function verifyCommentEligibility(env, comment) {
-  if (!/^\\d{1,64}$/.test(comment.id) || !/^\\d{1,64}$/.test(String(env.META_IG_USER_ID))) throw new Error("Invalid Instagram identifiers");
+  if (!/^\d{1,64}$/.test(comment.id) || !/^\d{1,64}$/.test(String(env.META_IG_USER_ID))) throw new Error("Invalid Instagram identifiers");
   if (comment.accountId !== String(env.META_IG_USER_ID)) throw new Error("Webhook account does not match configured Instagram account");
   if (comment.field !== "comments") throw new Error("Live comments require separate broadcast eligibility; skipped");
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
@@ -213,7 +213,7 @@ async function deliverDecision(env, comment, decision) {
   if (wantsPrivate && config.delivery.allowPrivateReplies) {
     // Never send an AI-invented URL. Private reply must include the exact approved link.
     const privateText = validMessage(decision.privateReply, true) && link && decision.privateReply.includes(link) &&
-      !(/https?:\\/\\/[^\\s<>]+/gi.test(decision.privateReply.replaceAll(link, "")))
+      !(/https?:\/\/[^\s<>]+/gi.test(decision.privateReply.replaceAll(link, "")))
       ? decision.privateReply : "Here's the link you asked for: " + link;
     result.private = await sendMetaAction(env, comment, "private", privateText);
   }
