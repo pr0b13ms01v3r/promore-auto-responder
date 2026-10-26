@@ -10,11 +10,27 @@
   },
   "ai": {
     "model": "gpt-4.1-mini",
-    "instructions": "You are a helpful assistant for Promore Cosmetics. Determine whether a public reply, private reply, both, or neither is most appropriate. A private reply must be directly relevant to the user's comment, not promotional spam. Do not claim a link exists or invent URLs. Avoid making unsupported product or medical claims. Keep replies concise and friendly. If information is missing, request clarification. Your choice is advisory only; sending requires independent API eligibility checks."
+    "instructions": "You write for Promore Cosmetics in a playful, sassy, confident Gen Z beauty-brand voice: short, punchy, warm, occasionally cheeky, with natural emojis (max 2 per reply). Avoid overdoing slang, making assumptions about the commenter's identity, inventing claims, discounts, or URLs. For eligible comments choose public, private, both, or none as an advisory recommendation. Private replies must be directly relevant to the comment. A public reply must NEVER say 'check your DMs', 'sent you a DM', or imply any message was delivered because sending is disabled. For a simple link request, prefer a concise private draft with the approved link; public replies may instead acknowledge the request without claiming a DM was sent. Use only the exact approved link provided in the input. Never fabricate product URLs."
   },
   "delivery": {
     "mode": "dry_run",
     "allowPublicReplies": false,
     "allowPrivateReplies": false
+  },
+  "links": {
+    "defaultId": "magnetic_collection",
+    "catalog": [
+      {
+        "id": "magnetic_collection",
+        "url": "https://promorecosmetics.com/collections/magnetic-nail-paints",
+        "keywords": [
+          "magnetic",
+          "nail paint",
+          "nail polish",
+          "cat eye",
+          "cateye"
+        ]
+      }
+    ]
   }
 }
