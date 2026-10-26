@@ -84,25 +84,35 @@ function postLocation(comment) {
   if (comment.permalink?.startsWith("https://www.instagram.com/")) return "<" + comment.permalink + "|Instagram post>";
   return comment.mediaId ? "Instagram post ID " + escapeSlack(comment.mediaId) : "Instagram post (link unavailable)";
 }
-async function sendSlackNotification(env, comment, status, decision = null) {
+async function sendSlackNotification(env, comment, status, decision = null, error = null) {
   if (!config.notifications?.slack?.enabled) return;
   if (!env.SLACK_BOT_TOKEN || !env.SLACK_USER_ID) {
-    console.warn("Slack notification not configured");
+    console.warn(JSON.stringify({ event: "slack_notification_unavailable", commentId: comment.id, reason: "missing_credentials" }));
     return;
   }
-  const location = postLocation(comment);
-  let message = '*Promore comment activity*\nComment "' + escapeSlack(comment.text) + '" on ' + location;
-  if (status === "skipped") {
-    message += " was not responded to (no link request).";
-  } else if (status === "failed") {
-    message += " could not be processed; no reply or DM was sent.";
-  } else if (decision?.status === "skipped") {
-    message += " was not responded to (" + escapeSlack(decision.reason) + ").";
-  } else {
-    message += " was *drafted, not sent* (dry-run).";
-    message += '\nPublic reply draft: "' + escapeSlack(decision?.publicReply || "None") + '"';
-    message += '\nDM draft: "' + escapeSlack(decision?.privateReply || "None") + '"';
+  const state = status === "failed" ? "❌ Failed" : status === "skipped" || decision?.status === "skipped" ? "⏭️ Skipped" : "✅ Draft ready";
+  const lines = [
+    "*💄 Promore | Instagram comment report*",
+    "*Overall:* " + state,
+    "📥 *Webhook:* ✅ Received and signature verified",
+    "💬 *Comment:* \"" + escapeSlack(comment.text) + "\"",
+    "📍 *Post:* " + postLocation(comment),
+    "🔎 *Keyword check:* " + (status === "skipped" ? "⏭️ No matching link keyword" : "✅ Matched"),
+    "🤖 *OpenAI (" + escapeSlack(config.ai.model) + "):* " + (status === "failed" ? "❌ Failed" : status === "skipped" ? "⏭️ Not called" : decision?.status === "skipped" ? "⏭️ " + escapeSlack(decision.reason) : "✅ Draft generated"),
+    "🛡️ *Public link guard:* " + (decision?.reason === "public_link_blocked" ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
+    "📤 *Instagram public reply:* ⏸️ Not sent (dry-run)",
+    "✉️ *Instagram private DM:* ⏸️ Not sent (dry-run)",
+    "🧾 *Deduplication:* ⏭️ Not invoked (no Meta sends)",
+    "🔔 *Slack:* 📬 Sending this report"
+  ];
+  if (decision && !decision.status) {
+    lines.push("🎯 *Suggested action:* " + escapeSlack(decision.action || "none"));
+    lines.push("📝 *Public draft:* " + escapeSlack(decision.publicReply || "None"));
+    lines.push("💌 *Private draft:* " + escapeSlack(decision.privateReply || "None"));
+    if (decision.reason) lines.push("ℹ️ *Reason:* " + escapeSlack(decision.reason));
   }
+  if (error) lines.push("🚨 *Error:* " + escapeSlack(error));
+  const message = lines.join("\n");
   const open = await fetch("https://slack.com/api/conversations.open", {
     method: "POST",
     headers: { Authorization: "Bearer " + env.SLACK_BOT_TOKEN, "Content-Type": "application/json" },
@@ -119,9 +129,9 @@ async function sendSlackNotification(env, comment, status, decision = null) {
   if (!posted.ok || !result.ok) throw new Error("Slack message failed: " + (result.error ?? posted.status));
   console.log(JSON.stringify({ event: "slack_notification_sent", commentId: comment.id, status }));
 }
-async function notifySafely(env, comment, status, decision = null) {
-  try { await sendSlackNotification(env, comment, status, decision); }
-  catch (error) { console.error(JSON.stringify({ event: "slack_notification_failed", commentId: comment.id, error: String(error.message).slice(0, 150) })); }
+async function notifySafely(env, comment, status, decision = null, error = null) {
+  try { await sendSlackNotification(env, comment, status, decision, error); }
+  catch (failure) { console.error(JSON.stringify({ event: "slack_notification_failed", commentId: comment.id, error: String(failure.message).slice(0, 150) })); }
 }
 
 // Reserve only immediately before a future actual Meta send, never during dry-run.
@@ -161,7 +171,7 @@ async function processEvent(payload, env) {
       // Do not log personal data or the AI-generated message body.
       console.log(JSON.stringify({ event: "dry_run_decision", commentId: comment.id, mediaId: comment.mediaId, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null }));
     } catch (error) {
-      await notifySafely(env, comment, "failed");
+      await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
       console.error(JSON.stringify({ event: "decision_failed", commentId: comment.id, message: String(error.message).slice(0, 150) }));
     }
   }
