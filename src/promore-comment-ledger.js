@@ -48,7 +48,11 @@ export class PromoreCommentLedger extends DurableObject {
       "SELECT status, created_at FROM reservations WHERE comment_id = ? AND action = ?",
       String(commentId), action
     )][0] ?? null;
-    const reserved = result.rowsWritten === 1;
+    // rowsWritten is cumulative in Cloudflare SQLite, not the insert count.
+    // These synchronous SQL calls run without yielding, so checking before/after
+    // correctly distinguishes a new reservation from an existing one.
+    const reserved = !before && Boolean(after);
+    if (!after) throw new Error("Reservation missing after insert");
     const diagnostics = {
       event: "ledger_reservation_diagnostic",
       commentId: String(commentId),
@@ -59,7 +63,7 @@ export class PromoreCommentLedger extends DurableObject {
       rowsWrittenType: typeof result.rowsWritten,
       existsAfter: Boolean(after),
       statusAfter: after?.status ?? null,
-      createdByThisAttempt: !before && Boolean(after),
+      createdByThisAttempt: reserved,
       classifiedAs: reserved ? "reserved" : "duplicate"
     };
     console.log(JSON.stringify(diagnostics));
