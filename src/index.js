@@ -56,7 +56,7 @@ async function decide(comment, env) {
     body: JSON.stringify({
       model: config.ai.model,
       instructions: config.ai.instructions + "\nReturn a JSON object with action (public|private|both|none), publicReply, privateReply, and reason. This is a draft only; no messages will be sent.",
-      input: "Comment: " + comment.text + "\\nApproved link: " + selectLink(comment.text).url + "\\nNever use any other URL.",
+      input: "Comment: " + comment.text + "\nApproved link: " + selectLink(comment.text).url + "\nNever use any other URL.",
       text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { action: { type: "string", enum: ["public", "private", "both", "none"] }, publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["action", "publicReply", "privateReply", "reason"] } } },
       store: false
     })
@@ -143,7 +143,7 @@ async function processEvent(payload, env) {
     }
     try {
       const decision = await decide(comment, env);
-      if (decision.publicReply && /https?:\\/\\/|www\\./i.test(decision.publicReply)) {
+      if (decision.publicReply && /https?:\/\/|www\./i.test(decision.publicReply)) {
         decision.publicReply = "";
         decision.action = decision.action === "both" ? "private" : "none";
         decision.reason = "public_link_blocked";
