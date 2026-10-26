@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+const LOG_VERSION = "202610270244";
+
 // Durable Object is the authoritative, persistent deduplication ledger.
 // Reservations are intentionally never auto-expired: ambiguous Meta outcomes
 // must be reviewed rather than risk a second customer-facing send.
@@ -55,6 +57,7 @@ export class PromoreCommentLedger extends DurableObject {
     if (!after) throw new Error("Reservation missing after insert");
     const diagnostics = {
       event: "ledger_reservation_diagnostic",
+      version: LOG_VERSION,
       commentId: String(commentId),
       action,
       existedBefore: Boolean(before),
