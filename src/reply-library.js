@@ -3,6 +3,15 @@ export const LINK_TOKEN = "{link}";
 export const HAS_URL = /https?:|www\.|(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?=$|[^\p{L}\d-])/iu;
 export const DM_PROMISE = /\b(?:sent|check your dm|in your dm|inbox|messaged you|we(?:'|’)ll dm|send you (?:a dm|a message))\b/i;
 
+const DM_CONFIRMATIONS = [
+  "We sent the link to your DMs.",
+  "The link just landed in your DMs.",
+  "Your link is in your DMs!",
+  "We popped the link into your DMs.",
+  "The link is waiting in your DMs.",
+  "Check your DMs for the link!"
+];
+
 function normalize(text) {
   return (text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
 }
@@ -43,6 +52,7 @@ export async function selectReplies(library, commentId, link) {
   const digest = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(library.version + ":" + commentId)));
   return {
     version: library.version,
+    dmConfirmation: DM_CONFIRMATIONS[digest.getUint32(8) % DM_CONFIRMATIONS.length],
     publicReply: library.publicReplies[digest.getUint32(0) % library.publicReplies.length],
     privateReply: library.privateReplies[digest.getUint32(4) % library.privateReplies.length].replace(LINK_TOKEN, () => link)
   };

@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 
 const fixture = "local-test-fixture";
+const dmConfirmation = /(?:sent the link to your DMs|link just landed in your DMs|link is in your DMs|popped the link into your DMs|link is waiting in your DMs|Check your DMs for the link)[.!]$/i;
 const approvedLink = "https://promorecosmetics.com/collections/magnetic-nail-paints";
 const library = {
   publicReplies: Array.from({ length: 200 }, (_, index) => "Love your taste and your next nail mood number " + index + "!"),
@@ -68,6 +69,9 @@ async function worker(t, options = {}) {
         if (url.searchParams.get("fields") === "permalink") return Response.json({ permalink: "https://www.instagram.com/reel/LOOKUP_123/" });
         if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: "456" }, ...options.eligibility });
         if (options.metaFailure) return Response.json({ error: { code: 1 } }, { status: 500 });
+        if (url.pathname.endsWith("/messages")) {
+          return Response.json(options.missingReceipt ? {} : { message_id: "sent-dm-fixture" });
+        }
         return Response.json({ id: "sent-fixture" });
       }
       throw new Error("Unexpected outbound request: " + url.host);
@@ -124,10 +128,12 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
   assert.ok(library.privateReplies.some(template => template.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
   assert.equal(w.sends()[1].url.pathname, "/v25.0/100/replies");
-  assert.ok(library.publicReplies.includes(w.sends()[1].body.message));
+  const publicText = w.sends()[1].body.message;
+  assert.ok(library.publicReplies.some(reply => publicText.startsWith(reply)));
+  assert.match(publicText, dmConfirmation);
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
   assert.deepEqual(reports.map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
-  assert.ok(reports.every(c => c.body.text.includes("*Private DM:* sent")));
+  assert.ok(reports.every(c => c.body.text.includes("*Private DM:* sent") && c.body.text.includes(publicText)));
   await w.comment();
   assert.equal(w.sends().length, 2, "repeat webhook must not send twice");
   await w.comment("101", "blinking");
@@ -147,7 +153,8 @@ test("library administration authenticates, validates both batches, preserves ac
   const starter = JSON.parse(await readFile(new URL("../config/reply-library.seed.json", import.meta.url), "utf8"));
   await w.comment();
   assert.ok(starter.privateReplies.some(text => text.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
-  assert.ok(starter.publicReplies.includes(w.sends()[1].body.message));
+  assert.ok(starter.publicReplies.some(reply => w.sends()[1].body.message.startsWith(reply)));
+  assert.match(w.sends()[1].body.message, dmConfirmation);
   assert.equal((await w.publish(library, {})).status, 403);
   assert.equal((await w.publish(library)).status, 200);
   const first = (await w.health()).replyLibrary;
@@ -180,6 +187,28 @@ test("uncertain Meta failures remain reserved and are not retried", async t => {
   assert.ok(library.publicReplies.includes(w.sends()[1].body.message));
   await w.comment();
   assert.equal(w.sends().length, 2);
+});
+
+test("an unconfirmed private send never adds a DM confirmation", async t => {
+  const w = await worker(t, { missingReceipt: true });
+  await w.comment();
+  assert.equal(w.sends().length, 2);
+  assert.ok(library.publicReplies.includes(w.sends()[1].body.message));
+  const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
+  assert.ok(reports.every(c => c.body.text.includes("private message ID")));
+});
+
+test("a previously recorded DM can be confirmed without sending it again", async t => {
+  const w = await worker(t);
+  const { PROMORE_COMMENT_LEDGER: ledger } = await w.mf.getBindings();
+  const object = ledger.get(ledger.idFromName("promore-comment-actions-test-v2"));
+  await object.reserve("100", "private");
+  await object.mark("100", "private", "sent");
+
+  await w.comment();
+  assert.equal(w.sends().length, 1);
+  assert.equal(w.sends()[0].url.pathname, "/v25.0/100/replies");
+  assert.match(w.sends()[0].body.message, dmConfirmation);
 });
 
 test("eligibility gates reject other accounts, live comments, self-comments, and expired comments", async t => {

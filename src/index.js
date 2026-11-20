@@ -134,7 +134,7 @@ async function notifySafely(env, comment, report) {
       return (action === "public" ? "*Public reply:* " : "*Private DM:* ") +
         escapeSlack(outcome?.status ?? "not_attempted") + (detail ? " · " + escapeSlack(detail) : "");
     }),
-    ...(replies ? ["*Public draft:* " + escapeSlack(replies.publicReply), "*DM draft:* " + escapeSlack(replies.privateReply)] : []),
+    ...(replies ? ["*Public draft:* " + escapeSlack(report.publicText ?? replies.publicReply), "*DM draft:* " + escapeSlack(replies.privateReply)] : []),
     ...(error ? ["*Failed stage:* " + escapeSlack(stage), "*Error:* " + escapeSlack(error)] : []),
     ...(comment.locationError ? ["*Post lookup:* " + escapeSlack(comment.locationError)] : [])
   ].join("\n");
@@ -168,7 +168,7 @@ async function reserveBeforeMetaSend(env, commentId, action) {
   const ledger = commentLedger(env);
   const result = await ledger.reserve(String(commentId), action);
   log(result.reserved ? "meta_action_reserved" : "duplicate_skipped", { commentId: String(commentId), action });
-  return result.reserved;
+  return result;
 }
 async function markMetaOutcome(env, commentId, action, status) {
   const ledger = commentLedger(env);
@@ -212,12 +212,13 @@ async function verifyCommentEligibility(env, comment) {
   if (!Number.isFinite(age) || age < -300000 || age >= 7 * 86400000) throw new Error("Comment outside private reply window");
 }
 async function sendMetaAction(env, comment, action, text) {
-  const reserved = await reserveBeforeMetaSend(env, comment.id, action);
-  if (!reserved) return { status: "duplicate" };
+  const { reserved, previousStatus } = await reserveBeforeMetaSend(env, comment.id, action);
+  if (!reserved) return { status: "duplicate", previousStatus };
   try {
-    await (action === "public"
+    const receipt = await (action === "public"
       ? metaCall(env, "/" + encodeURIComponent(comment.id) + "/replies", { message: text })
       : metaCall(env, "/" + encodeURIComponent(String(env.META_IG_USER_ID)) + "/messages", { recipient: { comment_id: comment.id }, message: { text } }));
+    if (action === "private" && !receipt?.message_id) throw new Error("Meta response did not confirm the private message ID");
     await markMetaOutcome(env, comment.id, action, "sent");
     return { status: "sent" };
   } catch (error) {
@@ -235,12 +236,20 @@ async function deliverReplies(env, comment, report) {
     throw new Error("Instagram delivery credentials or ledger missing");
   }
   await verifyCommentEligibility(env, comment);
-  for (const [action, allowed, text] of [
-    ["private", config.delivery.allowPrivateReplies, report.replies.privateReply],
-    ["public", config.delivery.allowPublicReplies, report.replies.publicReply]
-  ]) {
-    report.stage = action + " delivery";
-    delivery[action] = allowed ? await sendMetaAction(env, comment, action, text) : { status: "disabled" };
+  report.stage = "private delivery";
+  delivery.private = config.delivery.allowPrivateReplies
+    ? await sendMetaAction(env, comment, "private", report.replies.privateReply)
+    : { status: "disabled" };
+
+  report.stage = "public delivery";
+  delivery.public = { status: "disabled" };
+  if (config.delivery.allowPublicReplies) {
+    const dmConfirmed = delivery.private.status === "sent" || delivery.private.previousStatus === "sent";
+    const { publicReply, dmConfirmation } = report.replies;
+    // Preserve the finished public template and separate the confirmation from its final sentence.
+    const separator = /[.!?](?:\s*\p{Extended_Pictographic}\p{Variation_Selector}?)?$/u.test(publicReply) ? " " : ". ";
+    report.publicText = dmConfirmed ? publicReply + separator + dmConfirmation : publicReply;
+    delivery.public = await sendMetaAction(env, comment, "public", report.publicText);
   }
 }
 

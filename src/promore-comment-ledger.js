@@ -93,9 +93,9 @@ export class PromoreCommentLedger extends DurableObject {
     // Synchronous SQLite calls do not yield: another reservation cannot interleave.
     // Read the existing row instead of relying on cumulative rowsWritten metrics.
     const existing = this.ctx.storage.sql.exec(
-      "SELECT 1 FROM reservations WHERE comment_id = ? AND action = ?",
+      "SELECT status FROM reservations WHERE comment_id = ? AND action = ?",
       String(commentId), action
-    ).toArray().length > 0;
+    ).toArray()[0];
     if (!existing) {
       this.ctx.storage.sql.exec(
         "INSERT INTO reservations (comment_id, action, status, created_at, updated_at) VALUES (?, ?, 'reserved', ?, ?)",
@@ -106,7 +106,7 @@ export class PromoreCommentLedger extends DurableObject {
       commentId: String(commentId), action, createdByThisAttempt: !existing,
       classifiedAs: existing ? "duplicate" : "reserved"
     });
-    return { reserved: !existing };
+    return { reserved: !existing, previousStatus: existing?.status ?? null };
   }
 
   async mark(commentId, action, status) {

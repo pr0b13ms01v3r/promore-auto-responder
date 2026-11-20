@@ -77,7 +77,7 @@ Both channels are requested for every matching comment. Before delivery, the Wor
 
 The eligibility check applies before either requested action, even when configuration permits only public replies. It is a local guard and does not replace Meta's permission or policy enforcement.
 
-Private delivery runs first when enabled. Public delivery follows when enabled. The Worker checks the selected public text for URLs and common DM promises and rejects unresolved or invalid reply content before sending.
+Private delivery runs first when enabled. Public delivery follows when enabled. After Meta returns a private message ID, the Worker adds one of several short brand-voice confirmations to the public comment. It also uses a previously recorded successful send if a duplicate event reaches public delivery. If private delivery is disabled or unconfirmed, the Worker sends the base public reply. The Worker checks the selected public text for URLs and common DM promises and rejects unresolved or invalid reply content before sending.
 
 Each send reserves its comment/action pair before the API call:
 
