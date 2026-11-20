@@ -113,11 +113,15 @@ test("routing, health, subscription, HMAC, JSON, size limits, and diagnostics", 
   assert.equal((await w.post("{}", "sha256=" + "0".repeat(64))).status, 401);
   assert.equal((await w.post("{")).status, 400);
   assert.equal((await w.post("x".repeat(1024 * 1024 + 1))).status, 413);
+  for (const invalid of ["null", '{"entry":[null]}', '{"entry":[{"changes":{}}]}']) {
+    assert.equal((await w.post(invalid)).status, 400);
+  }
   const accepted = await w.post('{"entry":[]}');
   assert.equal(await accepted.text(), "EVENT_RECEIVED");
   const events = (await w.health()).webhook.events;
   for (const stage of ["verified", "rejected_signature", "invalid_json", "oversized"]) assert.equal(events[stage].count, 1);
-  assert.equal(events.received.count, 4);
+  assert.equal(events.invalid_payload.count, 3);
+  assert.equal(events.received.count, 7);
   assert.equal(w.calls.length, 0);
 });
 
@@ -159,6 +163,7 @@ test("library administration authenticates, validates both batches, preserves ac
   assert.ok(starter.publicReplies.some(reply => w.sends()[1].body.message.startsWith(reply)));
   assert.match(w.sends()[1].body.message, dmConfirmation);
   assert.equal((await w.publish(library, {})).status, 403);
+  assert.equal((await w.publish("x".repeat(600_000))).status, 413);
   assert.equal((await w.publish(library)).status, 200);
   const first = (await w.health()).replyLibrary;
   assert.equal(first.publicCount, 200);

@@ -41,7 +41,7 @@ flowchart TD
 
 `GET /webhook` implements Meta's subscription handshake. It requires `hub.mode=subscribe`, the configured verification token, and a nonempty challenge. The token comparison examines all bytes when lengths match.
 
-For POST requests, the Worker first schedules the `received` counter. It requires `META_APP_SECRET`, reads the raw body, enforces a 1 MiB limit, and verifies `x-hub-signature-256`. The header must contain `sha256=` followed by 64 hexadecimal digits. HMAC is calculated over the original bytes before JSON parsing.
+For POST requests, the Worker first schedules the `received` counter. It requires `META_APP_SECRET`, reads at most 1 MiB from the raw body stream, and verifies `x-hub-signature-256`. The header must contain `sha256=` followed by 64 hexadecimal digits. HMAC is calculated over the original bytes before JSON parsing.
 
 Valid JSON is inspected for `entry[].changes[]` with `field` equal to `comments` or `live_comments`, a string `value.text`, and a nonempty `value.id`. Each extracted comment contains its ID, text, media ID, optional permalink, entry account ID, and event field. The extracted list is reused for diagnostics and processing.
 
@@ -103,7 +103,7 @@ The ledger does not deduplicate eligibility lookups or Slack reports. Repeated w
 
 ## Diagnostics, health, and Slack
 
-`webhook_status` stores aggregate stage counts, last-seen timestamps, and cumulative extracted-comment counts. Stages are `received`, `verified`, `rejected_signature`, `invalid_json`, `oversized`, and `missing_secret`. Diagnostic failures are caught and logged so they do not independently block ingestion. Counters are scheduled asynchronously and may lag an immediate health request.
+`webhook_status` stores aggregate stage counts, last-seen timestamps, and cumulative extracted-comment counts. Stages are `received`, `verified`, `rejected_signature`, `invalid_json`, `invalid_payload`, `oversized`, and `missing_secret`. Diagnostic failures are caught and logged so they do not independently block ingestion. Counters are scheduled asynchronously and may lag an immediate health request.
 
 `GET /health` reads those aggregates through the same ledger and reports the service name, log version, time, trigger, delivery mode, binding/credential presence, and readiness gate. `ok: true` means the health handler responded; inspect `webhook.status` and configuration fields separately. No credential values are returned. Presence checks do not prove successful external authentication.
 
@@ -115,4 +115,4 @@ Application logs record IDs, states, and errors. The webhook health endpoint rep
 
 Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
 
-External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. Signed payloads are expected to follow Meta's structure; valid JSON with malformed nested shapes is not comprehensively schema-validated. The body-size check runs after buffering. Link and public-promise checks are deliberately preserved heuristics.
+External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. The Worker validates the webhook envelope and change lists before processing signed JSON. Link and public-promise checks are deliberately preserved heuristics.

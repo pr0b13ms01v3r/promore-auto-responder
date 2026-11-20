@@ -68,7 +68,7 @@ export class PromoreCommentLedger extends DurableObject {
 
   // Aggregated webhook diagnostics: never store request bodies, IDs, or secrets.
   async recordWebhook(stage, comments = 0) {
-    if (!["received", "verified", "rejected_signature", "invalid_json", "oversized", "missing_secret"].includes(stage)) {
+    if (!["received", "verified", "rejected_signature", "invalid_json", "invalid_payload", "oversized", "missing_secret"].includes(stage)) {
       throw new Error("Invalid webhook diagnostic stage");
     }
     const now = new Date().toISOString();

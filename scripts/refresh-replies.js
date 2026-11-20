@@ -10,6 +10,7 @@ const guidelines = {
 async function generate(channel, key) {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
+    redirect: "error",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     signal: AbortSignal.timeout(300_000),
     body: JSON.stringify({

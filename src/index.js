@@ -4,6 +4,7 @@ import { selectReplies, validateLibrary, HAS_URL, DM_PROMISE } from "./reply-lib
 import config from "../config/automation.json";
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 function safeCompare(a, b) {
   if (a.byteLength !== b.byteLength) return false;
   const left = new Uint8Array(a);
@@ -12,6 +13,34 @@ function safeCompare(a, b) {
   for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i];
   return difference === 0;
 }
+async function readLimitedBody(request, limit) {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
 async function verifySignature(payload, signature, secret) {
   if (!signature?.startsWith("sha256=") || !secret) return false;
   const hex = signature.slice(7);
@@ -36,10 +65,16 @@ function matchesTrigger(text, trigger) {
     return false;
   });
 }
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 function commentEvents(payload) {
+  if (!isObject(payload) || (payload.entry != null && !Array.isArray(payload.entry))) return null;
   const events = [];
   for (const entry of payload.entry ?? []) {
+    if (!isObject(entry) || (entry.changes != null && !Array.isArray(entry.changes))) return null;
     for (const change of entry.changes ?? []) {
+      if (!isObject(change)) return null;
       if (change.field !== "comments" && change.field !== "live_comments") continue;
       const value = change.value ?? {};
       if (typeof value.text !== "string" || !value.id) continue;
@@ -102,6 +137,7 @@ function slackLocation(comment) {
 async function slackCall(token, method, body) {
   const response = await fetch("https://slack.com/api/" + method, {
     method: "POST",
+    redirect: "manual",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
@@ -179,6 +215,7 @@ function liveReady(env) {
 async function metaCall(env, path, body = null) {
   const response = await fetch(META_BASE + path, {
     method: body ? "POST" : "GET",
+    redirect: "manual",
     headers: { Authorization: "Bearer " + env.META_IG_ACCESS_TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
@@ -340,22 +377,10 @@ async function maintainLibrary(request, env, rollback) {
   if (request.method !== (rollback ? "POST" : "PUT")) return new Response("Method Not Allowed", { status: 405 });
   let input;
   if (!rollback) {
-    // Bound the authenticated upload even if Content-Length is absent.
-    const reader = request.body?.getReader();
-    if (!reader) return new Response("Missing library", { status: 400 });
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > 600_000) {
-        await reader.cancel();
-        return new Response("Library too large", { status: 413 });
-      }
-      chunks.push(value);
-    }
-    try { input = validateLibrary(await new Response(new Blob(chunks)).json()); }
+    if (!request.body) return new Response("Missing library", { status: 400 });
+    const body = await readLimitedBody(request, 600_000);
+    if (body === null) return new Response("Library too large", { status: 413 });
+    try { input = validateLibrary(JSON.parse(decoder.decode(body))); }
     catch (error) { return Response.json({ error: error.message }, { status: 400 }); }
   }
   const ledger = commentLedger(env);
@@ -384,15 +409,19 @@ export default {
     if (request.method === "POST") {
       ctx.waitUntil(recordWebhookDiagnostic(env, "received"));
       if (!env.META_APP_SECRET) { ctx.waitUntil(recordWebhookDiagnostic(env, "missing_secret")); return new Response("Webhook not configured", { status: 503 }); }
-      const buffer = await request.arrayBuffer();
-      if (buffer.byteLength > 1024 * 1024) { ctx.waitUntil(recordWebhookDiagnostic(env, "oversized")); return new Response("Payload too large", { status: 413 }); }
+      const buffer = await readLimitedBody(request, 1024 * 1024);
+      if (buffer === null) { ctx.waitUntil(recordWebhookDiagnostic(env, "oversized")); return new Response("Payload too large", { status: 413 }); }
       if (!await verifySignature(buffer, request.headers.get("x-hub-signature-256"), env.META_APP_SECRET)) { ctx.waitUntil(recordWebhookDiagnostic(env, "rejected_signature")); return new Response("Unauthorized", { status: 401 }); }
       let event;
-      try { event = JSON.parse(new TextDecoder().decode(buffer)); }
+      try { event = JSON.parse(decoder.decode(buffer)); }
       catch { ctx.waitUntil(recordWebhookDiagnostic(env, "invalid_json")); return new Response("Invalid JSON", { status: 400 }); }
       const comments = commentEvents(event);
+      if (comments === null) {
+        ctx.waitUntil(recordWebhookDiagnostic(env, "invalid_payload"));
+        return new Response("Invalid webhook payload", { status: 400 });
+      }
       ctx.waitUntil(recordWebhookDiagnostic(env, "verified", comments.length));
-      log("webhook_received", { object: event.object, entries: event.entry?.length ?? 0 });
+      log("webhook_received", { entries: event.entry?.length ?? 0 });
       ctx.waitUntil(processComments(comments, env));
       return new Response("EVENT_RECEIVED", { status: 200 });
     }
