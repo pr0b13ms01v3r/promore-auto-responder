@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { log } from "./logging.js";
+import { validateLibrary } from "./reply-library.js";
+import starter from "../config/reply-library.seed.json";
 
 // Durable Object is the authoritative, persistent deduplication ledger.
 // Reservations are intentionally never auto-expired: ambiguous Meta outcomes
@@ -11,6 +13,57 @@ export class PromoreCommentLedger extends DurableObject {
       "CREATE TABLE IF NOT EXISTS reservations (comment_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (comment_id, action))"
     );
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS webhook_status (stage TEXT PRIMARY KEY, count INTEGER NOT NULL, last_seen TEXT NOT NULL, comment_events INTEGER NOT NULL DEFAULT 0)");
+  }
+
+  async loadReplyLibraries() {
+    const existing = await this.ctx.storage.get("reply-libraries");
+    if (existing) return existing;
+
+    // Seed empty storage on the first read. A concurrent publishing request
+    // can win the transaction without having its new library overwritten.
+    return this.ctx.storage.transaction(async txn => {
+      const current = await txn.get("reply-libraries");
+      if (current) return current;
+      const active = {
+        ...validateLibrary(starter), version: crypto.randomUUID(), createdAt: new Date().toISOString()
+      };
+      const libraries = { active, previous: null };
+      await txn.put("reply-libraries", libraries);
+      return libraries;
+    });
+  }
+
+  async getReplyLibrary() {
+    return (await this.loadReplyLibraries()).active;
+  }
+
+  async replyLibraryStatus() {
+    const { active, previous } = await this.loadReplyLibraries();
+    return active ? {
+      status: "ready", version: active.version, createdAt: active.createdAt,
+      publicCount: active.publicReplies.length, privateCount: active.privateReplies.length,
+      previousVersion: previous?.version ?? null
+    } : { status: "missing" };
+  }
+
+  async publishReplyLibrary(input) {
+    const replies = validateLibrary(input);
+    const active = { ...replies, version: crypto.randomUUID(), createdAt: new Date().toISOString() };
+    await this.ctx.storage.transaction(async txn => {
+      const prior = await txn.get("reply-libraries");
+      await txn.put("reply-libraries", { active, previous: prior?.active ?? null });
+    });
+    return { version: active.version, createdAt: active.createdAt };
+  }
+
+  async rollbackReplyLibrary() {
+    return this.ctx.storage.transaction(async txn => {
+      const libraries = await txn.get("reply-libraries");
+      if (!libraries?.previous) return null;
+      const { active, previous } = libraries;
+      await txn.put("reply-libraries", { active: previous, previous: active });
+      return { version: previous.version, createdAt: previous.createdAt };
+    });
   }
 
   // Aggregated webhook diagnostics: never store request bodies, IDs, or secrets.

@@ -1,5 +1,6 @@
 export { PromoreCommentLedger } from "./promore-comment-ledger.js";
 import { log, LOG_VERSION } from "./logging.js";
+import { selectReplies, validateLibrary, HAS_URL, DM_PROMISE } from "./reply-library.js";
 import config from "../config/automation.json";
 
 const encoder = new TextEncoder();
@@ -42,7 +43,7 @@ function commentEvents(payload) {
       if (change.field !== "comments" && change.field !== "live_comments") continue;
       const value = change.value ?? {};
       if (typeof value.text !== "string" || !value.id) continue;
-      events.push({ id: String(value.id), text: value.text, mediaId: value.media?.id ?? null, permalink: value.media?.permalink ?? null, accountId: String(entry.id ?? ""), field: change.field });
+      events.push({ id: String(value.id), text: value.text, mediaId: value.media?.id ?? null, permalink: value.media?.permalink ?? null, commentPermalink: value.comment_permalink ?? value.permalink ?? null, username: value.from?.username ?? null, accountId: String(entry.id ?? ""), field: change.field });
     }
   }
   return events;
@@ -52,31 +53,6 @@ function selectLink(text) {
   const matching = config.links.catalog.find(item => item.keywords.some(k => lower.includes(k.toLowerCase())));
   return matching ?? config.links.catalog.find(item => item.id === config.links.defaultId);
 }
-async function decide(comment, env) {
-  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY_not_configured");
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: config.ai.model,
-      instructions: config.ai.instructions + "\nReturn one JSON object containing publicReply, privateReply, and reason. Both drafts are mandatory; the Worker sends both channels after validation.",
-      input: "Comment: " + comment.text + "\nApproved link: " + selectLink(comment.text).url + "\nNever use any other URL.",
-      text: { format: { type: "json_schema", name: "reply_decision", strict: true, schema: { type: "object", additionalProperties: false, properties: { publicReply: { type: "string" }, privateReply: { type: "string" }, reason: { type: "string" } }, required: ["publicReply", "privateReply", "reason"] } } },
-      store: false
-    })
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const code = String(body.error?.code ?? "unknown").slice(0, 80);
-    const type = String(body.error?.type ?? "unknown").slice(0, 80);
-    throw new Error("OpenAI request failed: HTTP " + response.status + ", code=" + code + ", type=" + type);
-  }
-  const result = await response.json();
-  const output = result.output?.flatMap(item => item.content ?? []).find(part => part.type === "output_text")?.text;
-  if (!output) throw new Error("OpenAI returned no structured output");
-  return { ...JSON.parse(output), action: "both" };
-}
-
 function escapeSlack(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 1500);
 }
@@ -93,70 +69,97 @@ async function enrichPostShortcode(env, comment) {
     comment.postShortcode = postShortcode(media.permalink);
     if (comment.postShortcode) comment.permalink = media.permalink;
   } catch (error) {
-    log("post_shortcode_lookup_failed", { commentId: comment.id, error: String(error.message).slice(0, 150) }, "warn");
+    comment.locationError = String(error.message).slice(0, 150);
+    log("post_shortcode_lookup_failed", { commentId: comment.id, error: comment.locationError }, "warn");
   }
 }
-function postLocation(comment) {
-  const shortcode = comment.postShortcode ?? postShortcode(comment.permalink);
-  if (!shortcode) return "Instagram post (shortcode unavailable)";
-  const permalink = "https://www.instagram.com/p/" + shortcode + "/";
-  return "<" + permalink + "|Post shortcode: " + shortcode + ">";
+function instagramUrl(value) {
+  if (typeof value !== "string" || value.length > 1000 || /[<>|\s]/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && ["www.instagram.com", "instagram.com"].includes(url.host) &&
+        !url.username && !url.password && postShortcode(url.href)) return url.href;
+  } catch { /* Missing or malformed permalink. */ }
+  return null;
 }
-async function sendSlackNotification(env, comment, status, decision = null, error = null, delivery = null) {
+
+function slackLocation(comment) {
+  const direct = instagramUrl(comment.commentPermalink);
+  const candidate = direct ? new URL(direct) : null;
+  const commentUrl = candidate && (
+    candidate.pathname.match(/\/c\/(\d+)(?:\/|$)/)?.[1] === comment.id ||
+    candidate.searchParams.get("comment_id") === comment.id
+  ) ? candidate : null;
+  const postPath = commentUrl?.pathname.match(/^\/(?:p|reel|tv)\/[A-Za-z0-9_-]+/)?.[0];
+  const post = instagramUrl(comment.permalink) ??
+    (postPath ? new URL(postPath + "/", commentUrl).href : null);
+  return [
+    commentUrl ? "<" + escapeSlack(commentUrl.href) + "|Open comment>" : "Direct comment link unavailable",
+    post ? "<" + escapeSlack(post) + "|Open post · " + postShortcode(post) + ">" : "Post link unavailable"
+  ].join(" · ");
+}
+
+async function slackCall(token, method, body) {
+  const response = await fetch("https://slack.com/api/" + method, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error(method + " failed: " + (result.error ?? response.status));
+  return result;
+}
+
+async function notifySafely(env, comment, report) {
   if (!config.notifications?.slack?.enabled) return;
-  if (!env.SLACK_BOT_TOKEN || !env.SLACK_USER_ID) {
-    log("slack_notification_unavailable", { commentId: comment.id, reason: "missing_credentials" }, "warn");
+  if (!env.SLACK_BOT_TOKEN) {
+    log("slack_notification_unavailable", { commentId: comment.id, reason: "missing_bot_token" }, "warn");
     return;
   }
-  const deliveryStatuses = [delivery?.public?.status, delivery?.private?.status];
-  const attempted = deliveryStatuses.some(value => ["sent", "failed_uncertain", "duplicate"].includes(value));
-  const sent = deliveryStatuses.includes("sent");
-  const failed = deliveryStatuses.includes("failed_uncertain");
-  const state = status === "failed" || failed ? "❌ Delivery failed or uncertain" : status === "skipped" || decision?.status === "skipped" ? "⏭️ Skipped" : sent ? "✅ Instagram message sent" : attempted ? "⏭️ Already processed" : delivery ? "⏸️ No Instagram message sent" : "📝 Draft only";
-  const lines = [
+  const { skipped, replies, delivery, error, stage } = report;
+  const text = [
     "*💄 Promore | Instagram comment report*",
-    "*Log version:* " + LOG_VERSION,
-    "*Overall:* " + state,
-    "📥 *Webhook:* ✅ Received and signature verified",
-    "💬 *Comment:* \"" + escapeSlack(comment.text) + "\"",
-    "📍 *Post:* " + postLocation(comment),
-    "🔎 *Keyword check:* " + (status === "skipped" ? "⏭️ No matching link keyword" : "✅ Matched"),
-    "🤖 *OpenAI (" + escapeSlack(config.ai.model) + "):* " + (status === "failed" ? "❌ Failed" : status === "skipped" ? "⏭️ Not called" : decision?.status === "skipped" ? "⏭️ " + escapeSlack(decision.reason) : "✅ Draft generated"),
-    "🛡️ *Public link guard:* " + (decision?.publicLinkBlocked ? "⚠️ Link removed from public draft" : status === "failed" || status === "skipped" || decision?.status === "skipped" ? "⏭️ Not applicable" : "✅ Checked"),
-    "📤 *Instagram public reply:* " + (delivery ? escapeSlack(delivery.public.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
-    "✉️ *Instagram private DM:* " + (delivery ? escapeSlack(delivery.private.status) : config.delivery.mode === "live" ? "⏭️ Not attempted" : "⏸️ Not sent (dry-run)"),
-    "🧾 *Deduplication:* " + (attempted ? "✅ Checked before requested sends" : "⏭️ No Meta send attempted"),
-    "⚙️ *Delivery mode:* " + escapeSlack(config.delivery.mode),
-    "🔔 *Slack:* 📬 Sending this report"
+    "💬 *Comment:* " + escapeSlack(comment.text),
+    "📍 *Instagram:* " + slackLocation(comment),
+    "*Comment ID:* " + escapeSlack(comment.id) + " · *Media ID:* " + escapeSlack(comment.mediaId ?? "unavailable"),
+    "*Account ID:* " + escapeSlack(comment.accountId) + " · *Event:* " + escapeSlack(comment.field),
+    ...(comment.username ? ["*Commenter:* @" + escapeSlack(comment.username)] : []),
+    ...(comment.timestamp ? ["*Comment time:* " + escapeSlack(comment.timestamp)] : []),
+    "*Keyword:* " + (skipped ? "No match" : "Matched"),
+    "*Reply library:* " + escapeSlack(replies?.version ?? "not selected"),
+    "*Delivery mode:* " + escapeSlack(config.delivery.mode),
+    ...["public", "private"].map(action => {
+      const outcome = delivery?.[action];
+      const detail = outcome?.error ?? outcome?.reason;
+      return (action === "public" ? "*Public reply:* " : "*Private DM:* ") +
+        escapeSlack(outcome?.status ?? "not_attempted") + (detail ? " · " + escapeSlack(detail) : "");
+    }),
+    ...(replies ? ["*Public draft:* " + escapeSlack(replies.publicReply), "*DM draft:* " + escapeSlack(replies.privateReply)] : []),
+    ...(error ? ["*Failed stage:* " + escapeSlack(stage), "*Error:* " + escapeSlack(error)] : []),
+    ...(comment.locationError ? ["*Post lookup:* " + escapeSlack(comment.locationError)] : [])
+  ].join("\n");
+
+  const shubhi = config.notifications.slack.shubhiChannelId;
+  const post = channel => slackCall(env.SLACK_BOT_TOKEN, "chat.postMessage", {
+    channel, text, unfurl_links: false, unfurl_media: false
+  });
+  const recipients = [
+    ["existing", async () => {
+      if (!env.SLACK_USER_ID) throw new Error("SLACK_USER_ID missing");
+      const opened = await slackCall(env.SLACK_BOT_TOKEN, "conversations.open", { users: env.SLACK_USER_ID });
+      if (!opened.channel?.id) throw new Error("Slack did not return a DM channel");
+      if (opened.channel.id !== shubhi) await post(opened.channel.id);
+    }],
+    ["shubhi", () => post(shubhi)]
   ];
-  if (decision && !decision.status) {
-    lines.push("🎯 *Suggested action:* " + escapeSlack(decision.action || "none"));
-    lines.push("📝 *Public draft:* " + escapeSlack(decision.publicReply || "None"));
-    lines.push("💌 *Private draft:* " + escapeSlack(decision.privateReply || "None"));
-    if (decision.reason) lines.push("ℹ️ *Reason:* " + escapeSlack(decision.reason));
-  }
-  if (error) lines.push("🚨 *Error:* " + escapeSlack(error));
-  if (delivery) for (const action of ["public", "private"]) if (delivery[action]?.error || delivery[action]?.reason) lines.push("🚨 *" + action + " detail:* " + escapeSlack(delivery[action].error || delivery[action].reason));
-  const message = lines.join("\n");
-  const open = await fetch("https://slack.com/api/conversations.open", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + env.SLACK_BOT_TOKEN, "Content-Type": "application/json" },
-    body: JSON.stringify({ users: env.SLACK_USER_ID })
-  });
-  const opened = await open.json();
-  if (!open.ok || !opened.ok || !opened.channel?.id) throw new Error("Slack DM open failed: " + (opened.error ?? open.status));
-  const posted = await fetch("https://slack.com/api/chat.postMessage", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + env.SLACK_BOT_TOKEN, "Content-Type": "application/json" },
-    body: JSON.stringify({ channel: opened.channel.id, text: message, unfurl_links: false, unfurl_media: false })
-  });
-  const result = await posted.json();
-  if (!posted.ok || !result.ok) throw new Error("Slack message failed: " + (result.error ?? posted.status));
-  log("slack_notification_sent", { commentId: comment.id, status });
-}
-async function notifySafely(env, comment, status, decision = null, error = null, delivery = null) {
-  try { await sendSlackNotification(env, comment, status, decision, error, delivery); }
-  catch (failure) { log("slack_notification_failed", { commentId: comment.id, error: String(failure.message).slice(0, 150) }, "error"); }
+  await Promise.all(recipients.map(async ([recipient, send]) => {
+    try {
+      await send();
+      log("slack_notification_sent", { commentId: comment.id, recipient });
+    } catch (failure) {
+      log("slack_notification_failed", { commentId: comment.id, recipient, error: String(failure.message).slice(0, 150) }, "error");
+    }
+  }));
 }
 
 // Reserve only immediately before an actual Meta send, never during dry-run.
@@ -176,10 +179,6 @@ async function markMetaOutcome(env, commentId, action, status) {
 const META_BASE = "https://graph.instagram.com/v25.0";
 function liveReady(env) {
   return config.delivery.mode === "live" && Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID && env.META_IG_WEBHOOK_ACCOUNT_ID && env.PROMORE_COMMENT_LEDGER);
-}
-function validMessage(text, allowLink = false) {
-  return typeof text === "string" && text.trim().length > 0 && text.length <= 1000 &&
-    (allowLink || !/https?:\/\/|www\./i.test(text));
 }
 async function metaCall(env, path, body = null) {
   const response = await fetch(META_BASE + path, {
@@ -205,6 +204,8 @@ async function verifyCommentEligibility(env, comment) {
   }
   if (comment.field !== "comments") throw new Error("Live comments require separate broadcast eligibility; skipped");
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
+  comment.username ??= data.from?.username ?? null;
+  comment.timestamp = data.timestamp;
   if (String(data.id) !== comment.id || !data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
   if (data.from?.id && String(data.from.id) === String(env.META_IG_USER_ID)) throw new Error("Self-comment; skipped");
   const age = Date.now() - Date.parse(data.timestamp);
@@ -224,59 +225,56 @@ async function sendMetaAction(env, comment, action, text) {
     return { status: "failed_uncertain", error: String(error.message).slice(0, 250) };
   }
 }
-async function deliverDecision(env, comment, decision) {
-  const result = { public: { status: "not_requested" }, private: { status: "not_requested" } };
+async function deliverReplies(env, comment, report) {
+  const delivery = report.delivery = { public: { status: "not_attempted" }, private: { status: "not_attempted" } };
+  report.stage = "Instagram eligibility";
   if (!liveReady(env)) {
-    log("live_delivery_not_ready", { metaTokenConfigured: Boolean(env.META_IG_ACCESS_TOKEN), metaUserIdConfigured: Boolean(env.META_IG_USER_ID), webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID), ledgerConfigured: Boolean(env.PROMORE_COMMENT_LEDGER) }, "error");
-    return { public: { status: "not_sent", reason: "live_credentials_or_ledger_missing" }, private: { status: "not_sent", reason: "live_credentials_or_ledger_missing" } };
+    for (const action of ["public", "private"]) {
+      delivery[action] = { status: "not_sent", reason: "live_credentials_or_ledger_missing" };
+    }
+    throw new Error("Instagram delivery credentials or ledger missing");
   }
-  // Every matching trigger requests both channels; AI never selects channels.
   await verifyCommentEligibility(env, comment);
-  const link = selectLink(comment.text)?.url;
-  if (config.delivery.allowPrivateReplies) {
-    // Never send an AI-invented URL. Private reply must include the exact approved link.
-    const privateText = validMessage(decision.privateReply, true) && link && decision.privateReply.includes(link) &&
-      !(/https?:\/\/[^\s<>]+/gi.test(decision.privateReply.replaceAll(link, "")))
-      ? decision.privateReply : "Here's the link you asked for: " + link;
-    result.private = await sendMetaAction(env, comment, "private", privateText);
+  for (const [action, allowed, text] of [
+    ["private", config.delivery.allowPrivateReplies, report.replies.privateReply],
+    ["public", config.delivery.allowPublicReplies, report.replies.publicReply]
+  ]) {
+    report.stage = action + " delivery";
+    delivery[action] = allowed ? await sendMetaAction(env, comment, action, text) : { status: "disabled" };
   }
-  if (config.delivery.allowPublicReplies) {
-    const publicText = validMessage(decision.publicReply) ? decision.publicReply : "Thanks for your comment! 💖";
-    // Do not imply DM delivery unless private action actually succeeded.
-    const safeText = result.private.status === "sent" ? publicText :
-      /(?:sent|check your dm|in your dm|inbox|messaged you)/i.test(publicText) ? "Thanks for your comment! 💖" : publicText;
-    result.public = await sendMetaAction(env, comment, "public", safeText);
-  }
-  return result;
 }
 
 async function processComments(comments, env) {
   if (!config.enabled) return;
   for (const comment of comments) {
-    if (!matchesTrigger(comment.text, config.trigger)) {
-      await enrichPostShortcode(env, comment);
-      await notifySafely(env, comment, "skipped");
-      log("comment_skipped", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, reason: "no_link_request" });
-      continue;
-    }
+    const report = { skipped: !matchesTrigger(comment.text, config.trigger), stage: "post lookup" };
     try {
       await enrichPostShortcode(env, comment);
-      const decision = await decide(comment, env);
-      // One OpenAI response drafts both messages; channel selection is fixed to both.
-      // Sanitize public text without discarding the private draft.
-      if (decision.publicReply && /https?:\/\/|www\./i.test(decision.publicReply)) {
-        decision.publicReply = "";
-        decision.publicLinkBlocked = true;
+      if (report.skipped) {
+        log("comment_skipped", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, reason: "no_link_request" });
+      } else {
+        report.stage = "reply library selection";
+        const library = await commentLedger(env).getReplyLibrary();
+        if (!library) throw new Error("No active reply library");
+        const link = new URL(selectLink(comment.text)?.url);
+        if (link.protocol !== "https:" || link.username || link.password) throw new Error("Invalid approved link");
+        const replies = await selectReplies(library, comment.id, link.href);
+        if (HAS_URL.test(replies.publicReply) || DM_PROMISE.test(replies.publicReply) || replies.privateReply.length > 1000) {
+          throw new Error("Selected reply failed delivery validation");
+        }
+        report.replies = replies;
+        if (config.delivery.mode === "live") await deliverReplies(env, comment, report);
+        log("comment_decision_processed", {
+          mode: config.delivery.mode, commentId: comment.id, postShortcode: comment.postShortcode ?? null,
+          libraryVersion: replies.version, publicDelivery: report.delivery?.public.status ?? "not_attempted",
+          privateDelivery: report.delivery?.private.status ?? "not_attempted"
+        });
       }
-      log("joint_reply_drafts", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, action: decision.action ?? null, publicDraftPresent: Boolean(decision.publicReply), privateDraftPresent: Boolean(decision.privateReply) });
-      const delivery = config.delivery.mode === "live" ? await deliverDecision(env, comment, decision) : null;
-      await notifySafely(env, comment, "drafted", decision, null, delivery);
-      // Do not log personal data or the AI-generated message body.
-      log("comment_decision_processed", { mode: config.delivery.mode, commentId: comment.id, postShortcode: comment.postShortcode ?? null, status: decision.status ?? "drafted", action: decision.action ?? null, reason: decision.reason ?? null, publicDelivery: delivery?.public?.status ?? "not_attempted", privateDelivery: delivery?.private?.status ?? "not_attempted" });
     } catch (error) {
-      await notifySafely(env, comment, "failed", null, String(error.message).slice(0, 400));
-      log("decision_failed", { commentId: comment.id, message: String(error.message).slice(0, 150) }, "error");
+      report.error = String(error.message).slice(0, 400);
+      log("decision_failed", { commentId: comment.id, stage: report.stage, message: report.error }, "error");
     }
+    await notifySafely(env, comment, report);
   }
 }
 
@@ -301,25 +299,63 @@ async function getHealth(env) {
   } catch (error) {
     webhook = { status: "unavailable", reason: "diagnostics_read_failed" };
   }
+  let replyLibrary = { status: "unavailable" };
+  try {
+    replyLibrary = await commentLedger(env).replyLibraryStatus();
+  } catch {
+    log("reply_library_status_failed", {}, "warn");
+  }
   return {
     ok: true,
     service: "promore-auto-responder",
     logVersion: LOG_VERSION,
     time: new Date().toISOString(),
     webhook,
+    replyLibrary,
     configuration: {
       metaSignatureSecretConfigured: Boolean(env.META_APP_SECRET),
       metaVerificationTokenConfigured: Boolean(env.META_VERIFY_TOKEN),
-      openaiConfigured: Boolean(env.OPENAI_API_KEY),
       slackConfigured: Boolean(env.SLACK_BOT_TOKEN && env.SLACK_USER_ID),
       durableObjectConfigured: Boolean(env.PROMORE_COMMENT_LEDGER)
     },
     deliveryMode: config.delivery.mode,
-    sendingEnabled: liveReady(env),
+    sendingEnabled: liveReady(env) && replyLibrary.status === "ready",
     metaSendingCredentialsConfigured: Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID),
     webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID),
     trigger: config.trigger
   };
+}
+
+async function maintainLibrary(request, env, rollback) {
+  const auth = request.headers.get("Authorization") ?? "";
+  if (!env.REPLY_LIBRARY_ADMIN_TOKEN ||
+      !safeCompare(encoder.encode(auth), encoder.encode("Bearer " + env.REPLY_LIBRARY_ADMIN_TOKEN))) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (request.method !== (rollback ? "POST" : "PUT")) return new Response("Method Not Allowed", { status: 405 });
+  let input;
+  if (!rollback) {
+    // Bound the authenticated upload even if Content-Length is absent.
+    const reader = request.body?.getReader();
+    if (!reader) return new Response("Missing library", { status: 400 });
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 600_000) {
+        await reader.cancel();
+        return new Response("Library too large", { status: 413 });
+      }
+      chunks.push(value);
+    }
+    try { input = validateLibrary(await new Response(new Blob(chunks)).json()); }
+    catch (error) { return Response.json({ error: error.message }, { status: 400 }); }
+  }
+  const ledger = commentLedger(env);
+  const published = rollback ? await ledger.rollbackReplyLibrary() : await ledger.publishReplyLibrary(input);
+  return published ? Response.json(published) : new Response("No previous library", { status: 409 });
 }
 
 export default {
@@ -327,6 +363,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
       return Response.json(await getHealth(env), { headers: { "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/admin/reply-library" || url.pathname === "/admin/reply-library/rollback") {
+      return maintainLibrary(request, env, url.pathname.endsWith("/rollback"));
     }
     if (url.pathname !== "/webhook") return new Response("Not Found", { status: 404 });
     if (request.method === "GET") {

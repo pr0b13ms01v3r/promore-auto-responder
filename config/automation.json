@@ -8,10 +8,6 @@
     "caseSensitive": false,
     "match": "whole_word"
   },
-  "ai": {
-    "model": "gpt-5-mini",
-    "instructions": "Promore Cosmetics voice: playful, sassy, warm, Gen Z beauty-brand energy, but not forced slang. The keyword trigger has already been checked: for EVERY matching comment, write BOTH a very short public comment reply (zero or one emoji) and a private DM (at most two emojis) in the same response. Do not choose channels, skip, or decide whether the request is genuine. Public replies must never include URLs or claim a DM was sent before delivery is confirmed. Private replies must include the exact approved URL and never invent other URLs, product claims, or offers. Produce both drafts together; sending and eligibility checks are handled separately."
-  },
   "delivery": {
     "mode": "live",
     "allowPublicReplies": true,
@@ -35,7 +31,8 @@
   },
   "notifications": {
     "slack": {
-      "enabled": true
+      "enabled": true,
+      "shubhiChannelId": "D0B4LPR9JG7"
     }
   }
 }

@@ -9,6 +9,11 @@ import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 
 const fixture = "local-test-fixture";
 const approvedLink = "https://promorecosmetics.com/collections/magnetic-nail-paints";
+const library = {
+  publicReplies: Array.from({ length: 200 }, (_, index) => "Love your taste and your next nail mood number " + index + "!"),
+  privateReplies: Array.from({ length: 200 }, (_, index) => "A little nail inspiration for your wishlist " + index + ": {link}")
+};
+const admin = { Authorization: "Bearer " + fixture };
 let directory;
 let bundle;
 
@@ -25,7 +30,6 @@ after(async () => { if (directory) await rm(directory, { recursive: true, force:
 
 async function worker(t, options = {}) {
   const calls = [];
-  const decision = options.decision ?? { action: "both", publicReply: "Check your DMs!", privateReply: "Here: " + approvedLink, reason: "link request" };
   // Await background work in a test-only entry point; production keeps its
   // immediate webhook acknowledgment and ctx.waitUntil behavior.
   const entry = join(directory, basename(options.scriptPath ?? bundle, ".js") + "-entry.js");
@@ -46,7 +50,7 @@ async function worker(t, options = {}) {
     durableObjects: { PROMORE_COMMENT_LEDGER: { className: "PromoreCommentLedger", useSQLite: true } },
     bindings: {
       META_APP_SECRET: fixture, META_VERIFY_TOKEN: fixture,
-      OPENAI_API_KEY: fixture, META_IG_ACCESS_TOKEN: fixture,
+      REPLY_LIBRARY_ADMIN_TOKEN: fixture, META_IG_ACCESS_TOKEN: fixture,
       META_IG_USER_ID: "123", META_IG_WEBHOOK_ACCOUNT_ID: "321",
       SLACK_BOT_TOKEN: fixture, SLACK_USER_ID: "U_LOCAL",
       ...options.bindings
@@ -55,15 +59,12 @@ async function worker(t, options = {}) {
       const url = new URL(request.url);
       const body = request.method === "POST" ? await request.json() : null;
       calls.push({ url, body, method: request.method });
-      if (url.host === "api.openai.com") {
-        if (options.aiFailure) return Response.json({ error: { code: "test_failure", type: "test" } }, { status: 500 });
-        return Response.json({ output: [{ content: [{ type: "output_text", text: JSON.stringify(decision) }] }] });
-      }
       if (url.host === "slack.com") {
-        if (options.slackFailure) return Response.json({ ok: false, error: "test_failure" });
+        if (options.slackFailure === "all" || (options.slackFailure && options.slackFailure === body.channel)) return Response.json({ ok: false, error: "test_failure" });
         return Response.json({ ok: true, channel: { id: "D_LOCAL" } });
       }
       if (url.host === "graph.instagram.com") {
+        if (options.metaAuthFailure) return Response.json({ error: { code: 190, type: "OAuthException" } }, { status: 401 });
         if (url.searchParams.get("fields") === "permalink") return Response.json({ permalink: "https://www.instagram.com/reel/LOOKUP_123/" });
         if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: "456" }, ...options.eligibility });
         if (options.metaFailure) return Response.json({ error: { code: 1 } }, { status: 500 });
@@ -75,6 +76,13 @@ async function worker(t, options = {}) {
   t.after(() => mf.dispose());
   const fetch = (path, init) => mf.dispatchFetch("http://worker" + path, init);
   const health = async () => (await fetch("/health")).json();
+  const publish = (value, headers = admin) => fetch("/admin/reply-library", {
+    method: "PUT", headers, body: JSON.stringify(value)
+  });
+  if (!options.useStoredLibrary) {
+    const result = await publish(library);
+    assert.equal(result.status, 200, await result.text());
+  }
   const post = async (body, signature) => {
     const response = await fetch("/webhook", {
       method: "POST", body,
@@ -82,9 +90,9 @@ async function worker(t, options = {}) {
     });
     return response;
   };
-  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: extra.media } }] }] }));
+  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: extra.media, permalink: extra.permalink } }] }] }));
   const sends = () => calls.filter(c => c.url.host === "graph.instagram.com" && c.method === "POST");
-  return { mf, calls, fetch, health, post, comment, sends };
+  return { mf, calls, fetch, health, post, comment, sends, publish };
 }
 
 test("routing, health, subscription, HMAC, JSON, size limits, and diagnostics", async t => {
@@ -114,46 +122,62 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   await w.comment("100", "LINK magnetic");
   assert.equal(w.sends().length, 2);
   assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
-  assert.equal(w.sends()[0].body.message.text, "Here: " + approvedLink);
+  assert.ok(library.privateReplies.some(template => template.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
   assert.equal(w.sends()[1].url.pathname, "/v25.0/100/replies");
-  const ai = w.calls.find(c => c.url.host === "api.openai.com");
-  assert.ok(ai.body.input.includes(approvedLink));
-  assert.deepEqual(ai.body.text.format.schema.required, ["publicReply", "privateReply", "reason"]);
-  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 1);
-  const report = w.calls.find(c => c.url.pathname === "/api/chat.postMessage");
-  assert.ok(report.body.text.includes("Instagram message sent"));
+  assert.ok(library.publicReplies.includes(w.sends()[1].body.message));
+  const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
+  assert.deepEqual(reports.map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
+  assert.ok(reports.every(c => c.body.text.includes("*Private DM:* sent")));
   await w.comment();
   assert.equal(w.sends().length, 2, "repeat webhook must not send twice");
-  const count = w.calls.filter(c => c.url.host === "api.openai.com").length;
   await w.comment("101", "blinking");
-  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, count);
-  assert.equal(w.calls.filter(c => c.url.pathname === "/api/chat.postMessage").length, 3, "skips and duplicates still notify Slack");
+  assert.equal(w.calls.filter(c => c.url.pathname === "/api/chat.postMessage").length, 6);
+  assert.ok(w.calls.every(c => c.url.host !== "api.openai.com"));
 });
 
-test("public link guard keeps both actions and replaces the unsafe public draft", async t => {
-  const w = await worker(t, { decision: { action: "both", publicReply: "Visit https://example.com", privateReply: "Here: " + approvedLink, reason: "test" } });
+test("library administration authenticates, validates both batches, preserves active state and rolls back", async t => {
+  const w = await worker(t, { useStoredLibrary: true, persist: join(directory, "library-state") });
+  const startup = await Promise.all([w.health(), w.health()]);
+  const seed = startup[0].replyLibrary;
+  assert.equal(startup[0].sendingEnabled, true);
+  assert.equal(seed.status, "ready");
+  assert.equal(seed.publicCount, 200);
+  assert.equal(seed.privateCount, 200);
+  assert.equal(startup[1].replyLibrary.version, seed.version);
+  const starter = JSON.parse(await readFile(new URL("../config/reply-library.seed.json", import.meta.url), "utf8"));
   await w.comment();
-  assert.equal(w.sends().length, 2);
-  assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
-  assert.equal(w.sends()[1].body.message, "Thanks for your comment! 💖");
-});
-
-test("unapproved private URLs fall back to the approved link; AI cannot disable either channel", async t => {
-  const w = await worker(t, { decision: { action: "both", publicReply: "Thanks!", privateReply: approvedLink + " https://example.com", reason: "test" } });
-  await w.comment();
-  assert.equal(w.sends()[0].body.message.text, "Here's the link you asked for: " + approvedLink);
-  const publicOnly = await worker(t, { decision: { action: "public", publicReply: "I sent a DM", privateReply: "", reason: "test" } });
-  await publicOnly.comment();
-  assert.equal(publicOnly.sends().length, 2);
-  assert.equal(publicOnly.sends()[0].body.message.text, "Here's the link you asked for: " + approvedLink);
-  assert.equal(publicOnly.sends()[1].body.message, "I sent a DM");
+  assert.ok(starter.privateReplies.some(text => text.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
+  assert.ok(starter.publicReplies.includes(w.sends()[1].body.message));
+  assert.equal((await w.publish(library, {})).status, 403);
+  assert.equal((await w.publish(library)).status, 200);
+  const first = (await w.health()).replyLibrary;
+  assert.equal(first.publicCount, 200);
+  assert.equal(first.privateCount, 200);
+  assert.equal(first.previousVersion, seed.version);
+  for (const invalid of [
+    { ...library, privateReplies: library.privateReplies.slice(1) },
+    { ...library, publicReplies: library.publicReplies.toSpliced(0, 1, "Visit https://bad.example right now for more discovery") },
+    { ...library, privateReplies: library.privateReplies.toSpliced(0, 1, "Here are two links {link} {link}") },
+    { ...library, publicReplies: library.publicReplies.toSpliced(0, 1, library.publicReplies[1].toUpperCase()) }
+  ]) assert.equal((await w.publish(invalid)).status, 400);
+  assert.equal((await w.health()).replyLibrary.version, first.version);
+  assert.equal((await w.publish(library)).status, 200);
+  const second = (await w.health()).replyLibrary;
+  assert.equal(second.previousVersion, first.version);
+  assert.notEqual(second.version, first.version);
+  await w.mf.dispose();
+  const restarted = await worker(t, { useStoredLibrary: true, persist: join(directory, "library-state") });
+  assert.equal((await restarted.health()).replyLibrary.version, second.version);
+  const rollback = await restarted.fetch("/admin/reply-library/rollback", { method: "POST", headers: admin });
+  assert.equal(rollback.status, 200);
+  assert.equal((await restarted.health()).replyLibrary.version, first.version);
 });
 
 test("uncertain Meta failures remain reserved and are not retried", async t => {
   const w = await worker(t, { metaFailure: true });
   await w.comment();
   assert.equal(w.sends().length, 2);
-  assert.equal(w.sends()[1].body.message, "Thanks for your comment! 💖");
+  assert.ok(library.publicReplies.includes(w.sends()[1].body.message));
   await w.comment();
   assert.equal(w.sends().length, 2);
 });
@@ -170,21 +194,17 @@ test("eligibility gates reject other accounts, live comments, self-comments, and
   }
 });
 
-test("missing credentials, AI errors, and Slack failures preserve isolation", async t => {
+test("missing credentials and Slack failures preserve isolation", async t => {
   const missing = await worker(t, { bindings: { META_APP_SECRET: "" } });
   assert.equal((await missing.post("{}")).status, 503);
   assert.equal((await missing.health()).webhook.events.missing_secret.count, 1);
-  for (const options of [
-    { bindings: { OPENAI_API_KEY: "" } }, { bindings: { META_IG_ACCESS_TOKEN: "" } },
-    { aiFailure: true }
-  ]) {
-    const w = await worker(t, options);
-    assert.equal((await w.comment()).status, 200);
-    assert.equal(w.sends().length, 0);
-  }
-  const slack = await worker(t, { slackFailure: true });
+  const noMeta = await worker(t, { bindings: { META_IG_ACCESS_TOKEN: "" } });
+  assert.equal((await noMeta.comment()).status, 200);
+  assert.equal(noMeta.sends().length, 0);
+  const slack = await worker(t, { slackFailure: "D_LOCAL" });
   await slack.comment();
   assert.equal(slack.sends().length, 2);
+  assert.deepEqual(slack.calls.filter(c => c.url.pathname === "/api/chat.postMessage").map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
 });
 
 test("dry-run and per-action flags remain supported configuration paths", async t => {
@@ -201,7 +221,7 @@ test("dry-run and per-action flags remain supported configuration paths", async 
     const w = await worker(t, { scriptPath });
     await w.comment();
     assert.equal(w.sends().length, expected, name);
-    if (name === "public-only") assert.equal(w.sends()[0].body.message, "Thanks for your comment! 💖");
+    if (name === "public-only") assert.ok(library.publicReplies.includes(w.sends()[0].body.message));
   }
 });
 
@@ -232,10 +252,25 @@ test("post shortcodes use webhook links or media lookups without extra AI calls"
   await w.comment("302", "Link", { media: { id: "401" } });
   await w.comment("303", "Nice!", { media: { id: "402" } });
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
-  assert.ok(reports[0].body.text.includes("Post shortcode: DIRECT_123"));
-  assert.ok(reports[1].body.text.includes("Post shortcode: LOOKUP_123"));
-  assert.ok(reports[2].body.text.includes("Post shortcode: LOOKUP_123"));
+  assert.equal(reports.filter(c => c.body.text.includes("Open post · DIRECT_123")).length, 2);
+  assert.equal(reports.filter(c => c.body.text.includes("Open post · LOOKUP_123")).length, 4);
   assert.equal(w.calls.filter(c => c.url.searchParams.get("fields") === "permalink").length, 2);
-  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 2);
+  assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 0);
   assert.equal(w.sends().length, 4);
+});
+
+test("Meta authentication failure preserves comment and post links in both Slack reports", async t => {
+  const w = await worker(t, { metaAuthFailure: true });
+  await w.comment("301", "Link", {
+    media: { id: "400", permalink: "https://www.instagram.com/reel/DIRECT_123/" },
+    permalink: "https://www.instagram.com/reel/DIRECT_123/c/301/"
+  });
+  await w.comment("302", "Link", { media: { id: "401" } });
+  const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
+  assert.equal(reports.filter(c => c.body.text.includes("|Open comment>") &&
+    c.body.text.includes("|Open post · DIRECT_123>") && c.body.text.includes("code=190") &&
+    c.body.text.includes("Instagram eligibility")).length, 2);
+  assert.equal(reports.filter(c => c.body.text.includes("Post link unavailable") &&
+    c.body.text.includes("*Media ID:* 401") && c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 2);
+  assert.equal(w.sends().length, 0);
 });

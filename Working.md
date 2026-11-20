@@ -4,10 +4,10 @@
 
 | File | Responsibility |
 | --- | --- |
-| `src/index.js` | HTTP routing, signature validation, comment extraction, keyword matching, joint AI drafts, Instagram delivery, Slack reporting, and health checks. |
+| `src/index.js` | HTTP routing, signature validation, comment extraction, keyword matching, library selection, Instagram delivery, Slack reporting, and health checks. |
 | `src/promore-comment-ledger.js` | SQLite-backed reservation and webhook diagnostic RPC methods. |
 | `src/logging.js` | Shared log version and structured logging helper. |
-| `config/automation.json` | Brand instructions, triggers, links, delivery switches, and Slack switch. |
+| `config/automation.json` | Triggers, links, delivery switches, and Slack switch. |
 | `wrangler.jsonc` | Worker entry point, compatibility date, observability, Durable Object binding, and migration. |
 | `tests/worker.test.js` | Local Worker integration tests with intercepted outbound requests and disposable storage. |
 | `package.json` / `package-lock.json` | Commands and reproducible development dependencies. Miniflare is a direct test dependency; Wrangler runs and bundles the Worker. |
@@ -25,10 +25,10 @@ flowchart TD
     F --> H{Automation enabled and keyword matches?}
     H -->|Disabled| I[Stop processing]
     H -->|No match| J[Slack skip report and log]
-    H -->|Match| K[OpenAI drafts both replies]
-    K --> L[Sanitize public URL]
+    H -->|Match| K[Select replies from active library]
+    K --> L[Insert approved URL in DM]
     L --> M{Live mode and delivery prerequisites?}
-    M -->|No| N[Draft or missing-prerequisite outcome]
+    M -->|No| N[Dry-run or missing-prerequisite outcome]
     M -->|Yes| O[Check account and comment eligibility]
     O --> P[Reserve and attempt private action]
     P --> Q[Reserve and attempt public action]
@@ -48,26 +48,23 @@ Valid JSON is inspected for `entry[].changes[]` with `field` equal to `comments`
 
 When `enabled` is false, processing stops before keyword checks or notifications. Otherwise each comment is checked against the configured keywords. Case-insensitive matching lowercases the source and keyword. Substring mode accepts any occurrence; whole-word mode requires the neighboring characters to be absent or outside ASCII letters and digits. For example, `LINK!` matches the default trigger, while `blinking` does not. Underscores and non-ASCII letters count as boundaries under this existing rule.
 
-Unmatched comments generate a skip log and, when enabled and configured, a Slack report. They do not call OpenAI or send Instagram messages. A Meta media lookup can still run to enrich the post shortcode.
+Unmatched comments generate a skip log and, when enabled and configured, a Slack report. A Meta media lookup can still run to enrich the post shortcode for the Slack report.
 
 Link selection chooses the first catalog entry whose keyword appears anywhere in the comment, ignoring case. Without a match, it uses the entry matching `links.defaultId`. This is separate from the trigger check. A valid default catalog entry is required.
 
-## OpenAI decision
+## Reply library and maintenance
 
-Before drafting or reporting a skipped comment, post enrichment extracts the shortcode from an Instagram post/reel/TV permalink. If unavailable and a media ID and token exist, it fetches the media permalink from Instagram. Lookup failures are logged and do not stop processing. Slack displays a canonical post URL and shortcode, or an unavailable message.
+The webhook extracts a trusted Instagram permalink when available. It uses the post shortcode from the webhook or attempts a media lookup. A lookup failure is recorded and processing continues.
 
-A matching comment calls `https://api.openai.com/v1/responses` with the configured model, brand instructions, comment text, and selected approved URL. The request uses `store: false` and a strict JSON schema with three required fields:
-- `publicReply`: public reply draft.
-- `privateReply`: private message draft.
-- `reason`: explanation of the decision.
+For each matching comment, the Worker reads the active library from the existing Durable Object. It hashes the library version and comment ID and uses separate parts of the hash to choose a public reply and a DM. Duplicate events pick the same texts within the same version. Existing delivery reservations still protect against repeated sends across a refresh.
 
-Every keyword match requests both drafts in this single API call. The Worker sets `action` to `both` after parsing; AI output cannot select a channel or skip a match. A missing API key, HTTP error, missing structured output, or invalid output JSON enters the per-comment failure handler. Delivery remains subject to configuration and eligibility.
+Templates are validated before activation. Public replies have 8–18 words and at most one emoji. DMs have at most two emojis and one standalone `{link}` placeholder. The Worker inserts the approved URL from the link catalog. Validation rejects unexpected links, placeholders, normalized duplicate texts, and common public DM promises. The maintenance command also flags similar word sets for review.
 
-Before delivery, a public draft containing `http://`, `https://`, or `www.` is cleared and `publicLinkBlocked` is set for reporting. Both actions remain requested; delivery substitutes the public fallback and retains the private draft.
+The manual command generates the two lists in separate OpenAI requests with channel-specific prompts. Publishing and rollback use a bearer-authenticated admin route. The Durable Object updates the active and previous library in one storage transaction. The first read initializes empty storage from the validated starter bundled with the deployment. Later deployments keep the stored library. Delivery fails closed if the library cannot be initialized or read. There are no OpenAI calls from the Worker.
 
 ## Instagram delivery
 
-Only `delivery.mode === "live"` invokes delivery. The initial readiness gate requires the Meta access token, sending user ID, expected webhook account ID, and Durable Object binding. Missing prerequisites produce `not_sent` results. This gate does not validate credentials, permissions, the AI key, or comment eligibility.
+Only `delivery.mode === "live"` invokes delivery. The initial readiness gate requires the Meta access token, sending user ID, expected webhook account ID, and Durable Object binding. Missing prerequisites produce `not_sent` results. This gate does not validate credentials, permissions, or comment eligibility.
 
 Both channels are requested for every matching comment. Before delivery, the Worker requires:
 
@@ -80,9 +77,7 @@ Both channels are requested for every matching comment. Before delivery, the Wor
 
 The eligibility check applies before either requested action, even when configuration permits only public replies. It is a local guard and does not replace Meta's permission or policy enforcement.
 
-Private delivery runs first when requested and allowed. A draft must be nonempty, at most 1,000 characters, include the exact selected URL, and have no additional HTTP(S) URL after that URL is removed. Otherwise a fixed message containing the selected URL is used.
-
-Public delivery runs when requested and allowed. Empty, oversized, or URL-bearing drafts fall back to `Thanks for your comment! 💖`. Unless the private action returned `sent`, public text matching the existing delivery-promise pattern (`sent`, `check your dm`, `in your dm`, `inbox`, or `messaged you`) also falls back. This pattern is heuristic, not complete natural-language validation.
+Private delivery runs first when enabled. Public delivery follows when enabled. The Worker checks the selected public text for URLs and common DM promises and rejects unresolved or invalid reply content before sending.
 
 Each send reserves its comment/action pair before the API call:
 
@@ -101,7 +96,7 @@ The `reservations` table has a composite primary key `(comment_id, action)` and 
 
 An existing row blocks another send regardless of whether its status is `reserved`, `sent`, or `failed_uncertain`. Reservations never expire. This provides at-most-one application send attempt per comment/action, rather than guaranteed delivery: interruption after reservation can prevent a send, and network ambiguity can leave an uncertain result. Manual recovery must examine the real external outcome first.
 
-The ledger does not deduplicate OpenAI requests, eligibility lookups, or Slack reports. Repeated webhooks can incur those operations while Instagram sends remain blocked.
+The ledger does not deduplicate eligibility lookups or Slack reports. Repeated webhooks can incur those operations while Instagram sends remain blocked.
 
 ## Diagnostics, health, and Slack
 
@@ -109,18 +104,12 @@ The ledger does not deduplicate OpenAI requests, eligibility lookups, or Slack r
 
 `GET /health` reads those aggregates through the same ledger and reports the service name, log version, time, trigger, delivery mode, binding/credential presence, and readiness gate. `ok: true` means the health handler responded; inspect `webhook.status` and configuration fields separately. No credential values are returned. Presence checks do not prove successful external authentication.
 
-When Slack is enabled and its token and recipient are present, each report opens a DM with `conversations.open` and sends a message through `chat.postMessage`. Reports include the comment text, post location, decision drafts, guard results, delivery statuses, and any error. Text values are escaped for Slack and truncated. Unlike aggregate diagnostics, Slack reports intentionally include comment content and drafts. Slack failures are caught separately so they do not undo Instagram delivery or stop processing later comments.
+When Slack is enabled, the bot opens the existing recipient's DM and also posts to Shubhi's configured DM channel. Each route handles failures independently. Reports include the comment text, IDs, available author and timestamp, keyword outcome, selected library version and replies, delivery states, and errors with their stage. Reports include an Instagram comment link when a validated direct permalink is available. Otherwise the post permalink and comment ID help the reader locate it. If Meta refuses the lookup and the webhook contained neither link, the report retains the available IDs and lookup error.
 
-Application logs retain their event names and version through `logging.js`. They record IDs, states, reasons, and errors rather than whole comment bodies or drafts. AI-generated reason text is still logged. The ledger reservation event now reports only the comment ID, action, creation result, and classification; redundant SQLite debugging fields were removed.
-
-## Cleanup decisions and retained behavior
-
-The cleanup removes unused Slack settings, an unread send-response flag, unused ledger return metadata, duplicate log construction, repeated ledger lookup code, the second comment-extraction pass, and an unnecessary link-match array. Reservation SQL no longer performs a redundant post-insert lookup or reports cumulative `rowsWritten` debugging metrics. The inherited Durable Object context is used directly.
-
-Keyword modes, dry-run support, per-action switches, live-comment ingestion, guards, health fields, diagnostics, and the ledger remain because they are active behavior or supported configuration paths. The cleanup preserves the live configuration, database schema, and existing deduplication identity. Before production push, newer main-branch changes were merged: one AI call now drafts both mandatory channels, and reports use post shortcodes. These upstream behavior changes and their updated schema/instructions are retained and covered by regression tests.
+Application logs record IDs, states, and errors. The webhook health endpoint reports local configuration and library readiness. It does not validate external API credentials.
 
 ## Validation and operational limits
 
-Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, delivery guards, duplicates, failure isolation, configuration switches, concurrent reservations, and persistence across runtime restart. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
+Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
 
 External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. Signed payloads are expected to follow Meta's structure; valid JSON with malformed nested shapes is not comprehensively schema-validated. The body-size check runs after buffering. Link and public-promise checks are deliberately preserved heuristics. These are existing operational limits, not silently changed by the cleanup.
