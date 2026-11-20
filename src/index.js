@@ -121,13 +121,9 @@ async function notifySafely(env, comment, report) {
     "*💄 Promore | Instagram comment report*",
     "💬 *Comment:* " + escapeSlack(comment.text),
     "📍 *Instagram:* " + slackLocation(comment),
-    "*Comment ID:* " + escapeSlack(comment.id) + " · *Media ID:* " + escapeSlack(comment.mediaId ?? "unavailable"),
-    "*Account ID:* " + escapeSlack(comment.accountId) + " · *Event:* " + escapeSlack(comment.field),
     ...(comment.username ? ["*Commenter:* @" + escapeSlack(comment.username)] : []),
     ...(comment.timestamp ? ["*Comment time:* " + escapeSlack(comment.timestamp)] : []),
     "*Keyword:* " + (skipped ? "No match" : "Matched"),
-    "*Reply library:* " + escapeSlack(replies?.version ?? "not selected"),
-    "*Delivery mode:* " + escapeSlack(config.delivery.mode),
     ...["public", "private"].map(action => {
       const outcome = delivery?.[action];
       const detail = outcome?.error ?? outcome?.reason;

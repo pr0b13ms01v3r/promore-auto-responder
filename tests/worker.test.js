@@ -134,6 +134,9 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
   assert.deepEqual(reports.map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
   assert.ok(reports.every(c => c.body.text.includes("*Private DM:* sent") && c.body.text.includes(publicText)));
+  for (const report of reports) {
+    assert.doesNotMatch(report.body.text, /\*(?:Comment ID|Media ID|Account ID|Event|Reply library|Delivery mode):\*/);
+  }
   await w.comment();
   assert.equal(w.sends().length, 2, "repeat webhook must not send twice");
   await w.comment("101", "blinking");
@@ -300,6 +303,6 @@ test("Meta authentication failure preserves comment and post links in both Slack
     c.body.text.includes("|Open post · DIRECT_123>") && c.body.text.includes("code=190") &&
     c.body.text.includes("Instagram eligibility")).length, 2);
   assert.equal(reports.filter(c => c.body.text.includes("Post link unavailable") &&
-    c.body.text.includes("*Media ID:* 401") && c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 2);
+    c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 2);
   assert.equal(w.sends().length, 0);
 });
