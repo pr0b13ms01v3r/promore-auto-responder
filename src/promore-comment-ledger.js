@@ -76,7 +76,6 @@ export class PromoreCommentLedger extends DurableObject {
       "INSERT INTO webhook_status (stage, count, last_seen, comment_events) VALUES (?, 1, ?, ?) ON CONFLICT(stage) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen, comment_events = comment_events + excluded.comment_events",
       stage, now, Math.max(0, Number(comments) || 0)
     );
-    return { ok: true };
   }
 
   async webhookStatus() {
@@ -115,6 +114,5 @@ export class PromoreCommentLedger extends DurableObject {
       "UPDATE reservations SET status = ?, updated_at = ? WHERE comment_id = ? AND action = ?",
       status, new Date().toISOString(), String(commentId), action
     );
-    return { ok: true };
   }
 }

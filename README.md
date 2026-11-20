@@ -1,14 +1,19 @@
 # Promore Auto Responder
 
-A Cloudflare Worker that verifies Instagram webhooks, matches comment keywords, selects a public reply and a private message from a stored reply library, and sends them through Instagram. A SQLite Durable Object prevents repeated sends for the same comment and action. Slack DMs report the outcome.
+A Cloudflare Worker that responds to Instagram comments containing the whole word `link`. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
-**The checked-in configuration uses `delivery.mode: "live"` and permits both public and private replies.** With an active reply library, valid Instagram credentials, and the Durable Object binding, it can send real messages. Set the mode to `"dry-run"` to select and report replies without Instagram sends. Slack notifications still run in dry-run mode when configured.
+## What happens when someone comments
 
-See [Working.md](Working.md) for the request flow, delivery rules, persistence, and limitations.
+1. The Worker verifies the Meta webhook signature and matches the keyword without regard to case.
+2. For a match, it picks one of 200 public replies and one of 200 DM templates, then inserts the approved product URL into the DM.
+3. In live mode, it checks Instagram eligibility and attempts the private DM first. Once Meta confirms the DM, the public reply includes one of six short confirmations, such as “We popped the link into your DMs.” If the DM is disabled or unconfirmed, the Worker uses the base public reply.
+4. The Worker sends an independent Slack report to the existing recipient and Shubhi. Reports include comment text, available Instagram links, the keyword result, drafts, delivery outcomes, and errors. Internal IDs, event type, library version, and delivery mode stay out of the Slack message.
 
-## Development
+A SQLite Durable Object stores the reply library and prevents repeat Instagram send attempts for the same comment and action. See [Working.md](Working.md) for the processing flow, eligibility rules, and failure handling.
 
-Use Node.js 24 and npm (validated with Node 24.19.0 and npm 11.9.0).
+## Local development
+
+Use Node.js 24 and npm.
 
 ```sh
 npm ci
@@ -16,79 +21,57 @@ npm test
 npm run dev -- --local
 ```
 
-Wrangler emulates the Worker and its SQLite Durable Object locally. State is stored in ignored `.wrangler/`. Optional environment flags for isolated cloud development are `CLOUDFLARE_CF_FETCH_ENABLED=false` (skip unused Request.cf metadata retrieval) and `WRANGLER_SEND_METRICS=false`.
+The tests build the Worker and use local SQLite with mocked outbound APIs. Wrangler stores local state in the ignored `.wrangler/` directory. Set `CLOUDFLARE_CF_FETCH_ENABLED=false` to skip Wrangler’s optional request metadata fetch and `WRANGLER_SEND_METRICS=false` to disable telemetry. Use an ignored `.dev.vars` file for any local secrets you need.
 
-Create an ignored `.dev.vars` file only when credentials are needed. Do not commit secrets. No production credentials are needed for the test suite: outbound APIs are mocked, and tests use disposable SQLite storage.
-
-## Configuration
-
-Edit `config/automation.json`; Wrangler bundles it into the Worker, so changes require a rebuild/deployment.
-
-| Setting | Behavior |
-| --- | --- |
-| `enabled` | Master switch for processing comments, including Slack reports. Webhook validation and diagnostic counters still run. |
-| `trigger` | Keyword mode, whole-word or substring matching, and optional case sensitivity. Currently matches `link`, ignoring case. |
-| `delivery.mode` | Only `live` attempts Instagram delivery. Use `dry-run` to generate drafts. |
-| `delivery.allowPublicReplies` / `allowPrivateReplies` | Permit each action independently. |
-| `links` | Approved URL catalog and default ID. First keyword-matching entry wins; otherwise the default entry is used. Keep a valid default. |
-| `notifications.slack.enabled` | Enable Slack reports for skipped comments, decisions, and failures. |
-
+Edit [config/automation.json](config/automation.json) to change keywords, approved URLs, delivery settings, or Slack routing. The checked-in configuration is **live** and allows both Instagram actions. Use `delivery.mode: "dry-run"` to select replies without sending them through Instagram. Slack reports still run in dry-run mode when enabled. Set `enabled: false` to stop comment processing and Slack reports while keeping webhook verification and diagnostics.
 
 ## Credentials and bindings
 
 | Name | Purpose |
 | --- | --- |
-| `META_VERIFY_TOKEN` | Match Meta's webhook subscription verification token. |
-| `META_APP_SECRET` | Verify incoming POST bodies with HMAC-SHA256. |
-| `META_IG_ACCESS_TOKEN` | Authenticate Instagram Graph API requests. |
-| `META_IG_USER_ID` | Instagram account used for sending and self-comment detection. |
-| `META_IG_WEBHOOK_ACCOUNT_ID` | Expected webhook entry account ID; checked separately from the sending account ID. |
-| `SLACK_BOT_TOKEN` | Open a DM and post reports. Requires suitable Slack permissions. |
-| `SLACK_USER_ID` | Existing Slack DM recipient. Shubhi receives a copy in the configured channel `D0B4LPR9JG7`. |
-| `REPLY_LIBRARY_ADMIN_TOKEN` | Worker secret for publishing and rolling back reply libraries. Use a separate high entropy token and provide it securely to the maintenance command. |
-| `PROMORE_COMMENT_LEDGER` | Wrangler-managed Durable Object binding, configured in `wrangler.jsonc`. |
+| `META_VERIFY_TOKEN` | Meta webhook subscription verification token. |
+| `META_APP_SECRET` | Verifies incoming webhook signatures. |
+| `META_IG_ACCESS_TOKEN` | Authenticates Instagram Graph API requests. |
+| `META_IG_USER_ID` | Instagram sending account and self-comment check. |
+| `META_IG_WEBHOOK_ACCOUNT_ID` | Expected account ID in webhook entries. |
+| `SLACK_BOT_TOKEN` | Opens and posts to Slack DMs. Needs `im:write` and `chat:write`. |
+| `SLACK_USER_ID` | Existing Slack recipient. The bot also needs access to Shubhi’s configured DM channel `D0B4LPR9JG7`. |
+| `REPLY_LIBRARY_ADMIN_TOKEN` | Authorizes manual library publication and rollback. |
+| `PROMORE_COMMENT_LEDGER` | SQLite Durable Object binding managed by Wrangler. |
 
-For deployment, store sensitive values as Cloudflare Worker secrets, for example `npx wrangler secret put META_APP_SECRET`. Configure account and recipient IDs as Worker variables or secrets. Cloudflare authentication is also required to deploy. The Worker calls `graph.instagram.com` and `slack.com`. Only the maintenance command contacts `api.openai.com`. The Slack bot needs `im:write` to open the existing DM and `chat:write` to post. The bot must have access to Shubhi’s exact DM channel.
+Store sensitive values in Cloudflare Worker secrets. The Worker contacts `graph.instagram.com` and `slack.com`. `OPENAI_API_KEY` belongs only in a secure maintenance environment if an API-generated library is requested.
 
-## Routes and verification
+## Reply library maintenance
 
-| Request | Result |
-| --- | --- |
-| `GET /health` | Configuration presence, delivery readiness, reply library version and counts, trigger settings, and persisted webhook diagnostic counts. No secret values are returned. |
-| `GET /webhook` | Return `hub.challenge` when subscription mode and verification token match; otherwise 403. |
-| `POST /webhook` | Validate the body and signature, schedule processing, and return `EVENT_RECEIVED`. |
+The Worker seeds empty storage on the first health check or matching webhook from [config/reply-library.seed.json](config/reply-library.seed.json). Subsequent deployments retain the active library.
 
-POST failures return 503 for a missing app secret, 413 for a body over 1 MiB, 401 for an invalid signature, or 400 for invalid JSON. Unknown paths return 404; unsupported webhook methods return 405.
-
-`npm test` builds the Worker and exercises routing, signatures, keyword matching, reply guards, API failure handling, dry-run/action switches, Slack reports, concurrent reservations, and persistence across runtime restart. It does not contact external APIs.
-
-## Deployment and operations
-
-```sh
-npx wrangler deploy --dry-run
-npm run deploy
-```
-
-Deploy only after checking the delivery mode, account IDs, approved URLs, permissions, and credentials. The SQLite-backed Durable Object class and `promore-ledger-v1` migration are already configured; the Cloudflare plan must support them.
-
-After deployment, check `/health`, the migration result, and structured logs such as `webhook_received`, `comment_skipped`, `comment_decision_processed`, `meta_action_reserved`, `duplicate_skipped`, `meta_action_outcome`, and `decision_failed`. A 200 webhook response acknowledges ingestion, not successful delivery. `sendingEnabled` reports a configuration gate, not verified API access.
-
-Reservations never expire automatically. Investigate `reserved` and `failed_uncertain` records before any manual recovery: a send may have succeeded even when its outcome could not be confirmed. Slack reports are not deduplicated. There is no automatic retry queue or rate-limit backoff. Every keyword match requests both channels; Per-action configuration switches still apply.
-
-
-## Build or refresh the reply library
-
-The starter library in `config/reply-library.seed.json` contains 200 public replies and 200 DM templates prepared without an external API. On the first health check or matching webhook, the Worker validates the bundled starter and saves it to an empty Durable Object. Later deployments preserve any stored library. To reactivate the starter manually, run `npm run replies -- publish config/reply-library.seed.json` with the Worker’s URL and admin token.
-
-Run the generation workflow only on an explicit request. There is no scheduled refresh. Use a secure maintenance environment with `OPENAI_API_KEY` and optionally `REPLY_GENERATION_MODEL` (defaults to `gpt-5-mini`).
+Refresh the library only on request. To generate a candidate through OpenAI, set `OPENAI_API_KEY` in the maintenance environment, then run:
 
 ```sh
 npm run replies -- generate /tmp/promore-replies.json
-npm run replies -- publish /tmp/promore-replies.json
 ```
 
-Generation makes two requests, one for 200 public replies and one for 200 DM templates. Review the file for brand voice and any near duplicates flagged by the command before publishing. The output path must be new. Publishing requires `REPLY_LIBRARY_WORKER_URL` and the same `REPLY_LIBRARY_ADMIN_TOKEN` as the target Worker. It performs no generation and atomically activates both lists. An invalid upload leaves the active library intact.
+This makes two requests, one for public replies and one for DMs. The output path must not already exist. Review the copy and any reported near duplicates before publishing. You can also publish the bundled seed or another validated JSON file without an OpenAI key.
 
-The GitHub deployment includes the starter library. An admin token is needed only for later manual publication and rollback. During refreshes, the Worker continues selecting from the active library until both replacement lists are published.
+Set `REPLY_LIBRARY_WORKER_URL` and supply the target Worker's `REPLY_LIBRARY_ADMIN_TOKEN` securely before running either maintenance command:
 
-Check `/health` for `replyLibrary.status: "ready"` and counts of 200 each. The previous version can be restored with `npm run replies -- rollback`. After the production cutover, remove the obsolete `OPENAI_API_KEY` binding from the Worker. Keep the key in the maintenance environment only.
+```sh
+npm run replies -- publish /tmp/promore-replies.json
+npm run replies -- rollback
+```
+
+Publishing validates and activates both lists together. Rollback swaps the active library with its previous version.
+
+## Production deployment and verification
+
+Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing, then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /health` | Reports the Worker version, webhook diagnostics, library state and counts, and delivery prerequisites. |
+| `GET /webhook` | Handles Meta’s subscription challenge. |
+| `POST /webhook` | Validates and acknowledges the event, then processes comments in the background. |
+| `PUT /admin/reply-library` | Validates and publishes both reply lists using bearer authentication. |
+| `POST /admin/reply-library/rollback` | Restores the previous library using bearer authentication. |
+
+After deployment, look for `webhook.status: "available"` and `replyLibrary.status: "ready"` with 200 entries per channel. A webhook 200 confirms ingestion. Use `meta_action_outcome` and the Slack report to check delivery. `sendingEnabled` indicates that the required configuration is present and the library is ready. It does not test the Meta token. Review `reserved` or `failed_uncertain` outcomes before attempting manual recovery because Meta may already have accepted the send.

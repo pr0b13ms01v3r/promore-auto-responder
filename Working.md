@@ -5,11 +5,14 @@
 | File | Responsibility |
 | --- | --- |
 | `src/index.js` | HTTP routing, signature validation, comment extraction, keyword matching, library selection, Instagram delivery, Slack reporting, and health checks. |
-| `src/promore-comment-ledger.js` | SQLite-backed reservation and webhook diagnostic RPC methods. |
+| `src/promore-comment-ledger.js` | SQLite-backed reply library, reservations, and webhook diagnostics. |
+| `src/reply-library.js` | Template validation and reply selection. |
 | `src/logging.js` | Shared log version and structured logging helper. |
 | `config/automation.json` | Triggers, links, delivery switches, and Slack switch. |
+| `config/reply-library.seed.json` | Starter copy for an empty Durable Object. |
+| `scripts/refresh-replies.js` | Manual generation, publication, and rollback. |
 | `wrangler.jsonc` | Worker entry point, compatibility date, observability, Durable Object binding, and migration. |
-| `tests/worker.test.js` | Local Worker integration tests with intercepted outbound requests and disposable storage. |
+| `tests/` | Local Worker integration tests and a mocked generation command test. |
 | `package.json` / `package-lock.json` | Commands and reproducible development dependencies. Miniflare is a direct test dependency; Wrangler runs and bundles the Worker. |
 
 ## Request lifecycle
@@ -112,4 +115,4 @@ Application logs record IDs, states, and errors. The webhook health endpoint rep
 
 Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
 
-External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. Signed payloads are expected to follow Meta's structure; valid JSON with malformed nested shapes is not comprehensively schema-validated. The body-size check runs after buffering. Link and public-promise checks are deliberately preserved heuristics. These are existing operational limits, not silently changed by the cleanup.
+External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. Signed payloads are expected to follow Meta's structure; valid JSON with malformed nested shapes is not comprehensively schema-validated. The body-size check runs after buffering. Link and public-promise checks are deliberately preserved heuristics.
