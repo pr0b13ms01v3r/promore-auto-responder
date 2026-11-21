@@ -96,7 +96,7 @@ async function worker(t, options = {}) {
     });
     return response;
   };
-  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: Object.hasOwn(extra, "media") ? extra.media : { id: "400", permalink: "https://www.instagram.com/p/DEFAULT_123/" }, permalink: extra.permalink } }] }] }));
+  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, from: extra.from, media: Object.hasOwn(extra, "media") ? extra.media : { id: "400", permalink: "https://www.instagram.com/p/DEFAULT_123/" }, permalink: extra.permalink } }] }] }));
   const sends = () => calls.filter(c => c.url.host === "graph.instagram.com" && c.method === "POST");
   return { mf, calls, fetch, health, post, comment, sends, publish };
 }
@@ -407,4 +407,28 @@ test("70 customers with repeated Link comments on one post receive at most one r
   assert.equal(restored.sends().length, 0, "Restart and missing identities must not bypass the guard");
   await restored.comment("4100", "Link", { media: { id: "401" } });
   assert.equal(restored.sends().length, 2, "The same person can request a link on another post");
+});
+
+
+test("Promore comments are ignored using either webhook identity or Meta lookup", async t => {
+  const direct = await worker(t);
+  for (const [id, from] of [
+    ["601", { id: "456", username: "@PrOmOrE.CoSmEtIcS" }],
+    ["602", { id: "123" }]
+  ]) {
+    assert.equal((await direct.comment(id, "Please send the link", { from })).status, 200);
+  }
+  assert.equal(direct.calls.length, 0, "Recognized self-comments need no outbound requests");
+
+  const lookup = await worker(t, { eligibility: { from: { id: "456", username: "PROMORE.COSMETICS" } } });
+  await lookup.comment("603", "Link", { from: { id: "456", username: "stale.handle" } });
+  assert.equal(lookup.calls.length, 1);
+  assert.equal(lookup.calls[0].method, "GET", "Meta lookup must be the only outbound request");
+  assert.equal(lookup.calls[0].url.pathname, "/v25.0/603");
+
+  // Similar names and mentions of the brand in the text are still customer comments.
+  await direct.comment("604", "@promore.cosmetics please send the link", {
+    from: { id: "456", username: "promore.cosmetics.fan" }
+  });
+  assert.equal(direct.sends().length, 2);
 });

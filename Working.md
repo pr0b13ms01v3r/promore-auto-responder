@@ -75,7 +75,7 @@ Both channels are requested for every matching comment. Before delivery, the Wor
 2. Exact equality between the webhook entry account and `META_IG_WEBHOOK_ACCOUNT_ID`.
 3. A regular `comments` event. `live_comments` can be ingested and drafted but cannot be delivered.
 4. An Instagram lookup of the comment using Graph API `v25.0`, returning the expected ID and a timestamp.
-5. A non-self comment when the author ID is available.
+5. An author other than the configured sending account or an ignored username. The default ignored username is `@promore.cosmetics`. The signed webhook and the Meta lookup are checked independently. Identified self-comments are logged as skipped and get no Slack report.
 6. A parseable timestamp younger than seven days and no more than five minutes into the future.
 7. A stable author ID from the Meta lookup or signed webhook, and a post ID from the signed webhook. The Worker skips both sends when either is missing.
 

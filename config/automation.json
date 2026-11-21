@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "ignoredCommenterUsernames": ["promore.cosmetics"],
   "trigger": {
     "mode": "keyword",
     "keywords": [

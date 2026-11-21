@@ -74,6 +74,16 @@ function instagramId(value) {
   const id = String(value);
   return /^[1-9]\d{0,63}$/.test(id) ? id : null;
 }
+function normalizeUsername(value) {
+  return typeof value === "string" ? value.trim().replace(/^@/, "").toLowerCase() : "";
+}
+const ignoredCommenters = new Set((config.ignoredCommenterUsernames ?? []).map(normalizeUsername).filter(Boolean));
+
+function ignoreCommenter(env, authorId, username) {
+  return (authorId && authorId === instagramId(env.META_IG_USER_ID)) ||
+    ignoredCommenters.has(normalizeUsername(username));
+}
+
 function commentEvents(payload) {
   if (!isObject(payload) || (payload.entry != null && !Array.isArray(payload.entry))) return null;
   const events = [];
@@ -247,9 +257,10 @@ async function verifyCommentEligibility(env, comment) {
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
   comment.username ??= data.from?.username ?? null;
   comment.timestamp = data.timestamp;
-  if (instagramId(data.id) !== comment.id || !data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
+  if (instagramId(data.id) !== comment.id) throw new Error("Comment lookup returned an unexpected ID");
   const authorId = instagramId(data.from?.id) ?? comment.authorId;
-  if (authorId === String(env.META_IG_USER_ID)) throw new Error("Self-comment; skipped");
+  if (ignoreCommenter(env, authorId, data.from?.username)) return null;
+  if (!data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
   const age = Date.now() - Date.parse(data.timestamp);
   if (!Number.isFinite(age) || age < -300000 || age >= 7 * 86400000) throw new Error("Comment outside private reply window");
   if (!authorId || !comment.mediaId) throw new Error("Missing Instagram author or post ID. Cannot safely deduplicate this response");
@@ -283,6 +294,10 @@ async function deliverReplies(env, comment, report) {
     throw new Error("Instagram delivery credentials or ledger missing");
   }
   const authorId = await verifyCommentEligibility(env, comment);
+  if (authorId === null) {
+    report.ignoredCommenter = true;
+    return;
+  }
   const { allowPublicReplies, allowPrivateReplies } = config.delivery;
   if (allowPublicReplies || allowPrivateReplies) {
     report.stage = "customer and post deduplication";
@@ -320,6 +335,10 @@ async function deliverReplies(env, comment, report) {
 async function processComments(comments, env) {
   if (!config.enabled) return;
   for (const comment of comments) {
+    if (ignoreCommenter(env, comment.authorId, comment.username)) {
+      log("comment_skipped", { commentId: comment.id, reason: "ignored_commenter", source: "webhook" });
+      continue;
+    }
     const report = { skipped: !matchesTrigger(comment.text, config.trigger), stage: "post lookup" };
     try {
       await enrichPostShortcode(env, comment);
@@ -337,6 +356,10 @@ async function processComments(comments, env) {
         }
         report.replies = replies;
         if (config.delivery.mode === "live") await deliverReplies(env, comment, report);
+        if (report.ignoredCommenter) {
+          log("comment_skipped", { commentId: comment.id, reason: "ignored_commenter", source: "meta_lookup" });
+          continue;
+        }
         log("comment_decision_processed", {
           mode: config.delivery.mode, commentId: comment.id, postShortcode: comment.postShortcode ?? null,
           libraryVersion: replies.version, publicDelivery: report.delivery?.public.status ?? "not_attempted",

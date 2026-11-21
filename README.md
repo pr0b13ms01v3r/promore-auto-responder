@@ -1,6 +1,6 @@
 # Promore Auto Responder
 
-A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
+A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. Comments from `@promore.cosmetics` are skipped even when they mention `link`. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
 ## What happens when someone comments
 
@@ -23,7 +23,7 @@ npm run dev -- --local
 
 The tests build the Worker and use local SQLite with mocked outbound APIs. Wrangler stores local state in the ignored `.wrangler/` directory. Set `CLOUDFLARE_CF_FETCH_ENABLED=false` to skip Wrangler’s optional request metadata fetch and `WRANGLER_SEND_METRICS=false` to disable telemetry. Use an ignored `.dev.vars` file for any local secrets you need.
 
-Edit [config/automation.json](config/automation.json) to change keywords, approved URLs, delivery settings, or Slack routing. The checked-in configuration is **live** and allows both Instagram actions. Use `delivery.mode: "dry-run"` to select replies without sending them through Instagram. Slack reports still run in dry-run mode when enabled. Set `enabled: false` to stop comment processing and Slack reports while keeping webhook verification and diagnostics.
+Edit [config/automation.json](config/automation.json) to change keywords, ignored commenter usernames, approved URLs, delivery settings, or Slack routing. The checked-in configuration is **live** and allows both Instagram actions. Use `delivery.mode: "dry-run"` to select replies without sending them through Instagram. Slack reports still run in dry-run mode when enabled. Set `enabled: false` to stop comment processing and Slack reports while keeping webhook verification and diagnostics.
 
 ## Credentials and bindings
 
@@ -64,7 +64,7 @@ Publishing validates and activates both lists together. Rollback swaps the activ
 
 ## Production deployment and verification
 
-Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only a comment containing the whole word `link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. A separate test covers concurrent repeat comments from 70 customers and verifies the same customer can still request a link on a different post. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
+Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only a comment containing the whole word `link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. A separate test covers concurrent repeat comments from 70 customers and verifies the same customer can still request a link on a different post. The suite also verifies that the brand account is ignored when identified from the webhook or the Meta lookup. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
 
 | Route | Purpose |
 | --- | --- |
