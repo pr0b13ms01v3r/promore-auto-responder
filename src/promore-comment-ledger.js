@@ -12,6 +12,9 @@ export class PromoreCommentLedger extends DurableObject {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS reservations (comment_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (comment_id, action))"
     );
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS post_responses (media_id TEXT NOT NULL, author_id TEXT NOT NULL, comment_id TEXT NOT NULL, PRIMARY KEY (media_id, author_id))"
+    );
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS webhook_status (stage TEXT PRIMARY KEY, count INTEGER NOT NULL, last_seen TEXT NOT NULL, comment_events INTEGER NOT NULL DEFAULT 0)");
   }
 
@@ -82,6 +85,21 @@ export class PromoreCommentLedger extends DurableObject {
     const rows = [...this.ctx.storage.sql.exec("SELECT stage, count, last_seen, comment_events FROM webhook_status")];
     const events = Object.fromEntries(rows.map(row => [row.stage, { count: row.count, lastSeen: row.last_seen, commentEvents: row.comment_events }]));
     return { events, lastWebhookAttempt: events.received?.lastSeen ?? null, lastVerifiedWebhook: events.verified?.lastSeen ?? null };
+  }
+
+  async claimPostResponse(mediaId, authorId, commentId) {
+    if (![mediaId, authorId, commentId].every(id => typeof id === "string" && /^[1-9]\d{0,63}$/.test(id))) {
+      throw new Error("Invalid response scope identifiers");
+    }
+    // No await between these SQLite calls. Only one comment can own this pair.
+    const existing = this.ctx.storage.sql.exec(
+      "SELECT comment_id FROM post_responses WHERE media_id = ? AND author_id = ?", mediaId, authorId
+    ).toArray()[0];
+    if (existing) return existing.comment_id;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO post_responses (media_id, author_id, comment_id) VALUES (?, ?, ?)", mediaId, authorId, commentId
+    );
+    return commentId;
   }
 
   async reserve(commentId, action) {

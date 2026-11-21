@@ -69,6 +69,11 @@ function matchesTrigger(text, trigger) {
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+function instagramId(value) {
+  if (typeof value !== "string" && !Number.isSafeInteger(value)) return null;
+  const id = String(value);
+  return /^[1-9]\d{0,63}$/.test(id) ? id : null;
+}
 function commentEvents(payload) {
   if (!isObject(payload) || (payload.entry != null && !Array.isArray(payload.entry))) return null;
   const events = [];
@@ -78,8 +83,9 @@ function commentEvents(payload) {
       if (!isObject(change)) return null;
       if (change.field !== "comments" && change.field !== "live_comments") continue;
       const value = change.value ?? {};
-      if (typeof value.text !== "string" || !value.id) continue;
-      events.push({ id: String(value.id), text: value.text, mediaId: value.media?.id ?? null, permalink: value.media?.permalink ?? null, commentPermalink: value.comment_permalink ?? value.permalink ?? null, username: value.from?.username ?? null, accountId: String(entry.id ?? ""), field: change.field });
+      const id = instagramId(value.id);
+      if (typeof value.text !== "string" || !id) continue;
+      events.push({ id, authorId: instagramId(value.from?.id), text: value.text, mediaId: instagramId(value.media?.id), permalink: value.media?.permalink ?? null, commentPermalink: value.comment_permalink ?? value.permalink ?? null, username: value.from?.username ?? null, accountId: String(entry.id ?? ""), field: change.field });
     }
   }
   return events;
@@ -241,10 +247,13 @@ async function verifyCommentEligibility(env, comment) {
   const data = await metaCall(env, "/" + encodeURIComponent(comment.id) + "?fields=id,timestamp,from");
   comment.username ??= data.from?.username ?? null;
   comment.timestamp = data.timestamp;
-  if (String(data.id) !== comment.id || !data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
-  if (data.from?.id && String(data.from.id) === String(env.META_IG_USER_ID)) throw new Error("Self-comment; skipped");
+  if (instagramId(data.id) !== comment.id || !data.timestamp) throw new Error("Comment timestamp unavailable; cannot verify private reply window");
+  const authorId = instagramId(data.from?.id) ?? comment.authorId;
+  if (authorId === String(env.META_IG_USER_ID)) throw new Error("Self-comment; skipped");
   const age = Date.now() - Date.parse(data.timestamp);
   if (!Number.isFinite(age) || age < -300000 || age >= 7 * 86400000) throw new Error("Comment outside private reply window");
+  if (!authorId || !comment.mediaId) throw new Error("Missing Instagram author or post ID. Cannot safely deduplicate this response");
+  return authorId;
 }
 async function sendMetaAction(env, comment, action, text) {
   const { reserved, previousStatus } = await reserveBeforeMetaSend(env, comment.id, action);
@@ -273,15 +282,27 @@ async function deliverReplies(env, comment, report) {
     }
     throw new Error("Instagram delivery credentials or ledger missing");
   }
-  await verifyCommentEligibility(env, comment);
+  const authorId = await verifyCommentEligibility(env, comment);
+  const { allowPublicReplies, allowPrivateReplies } = config.delivery;
+  if (allowPublicReplies || allowPrivateReplies) {
+    report.stage = "customer and post deduplication";
+    const owner = await commentLedger(env).claimPostResponse(comment.mediaId, authorId, comment.id);
+    if (owner !== comment.id) {
+      const blocked = { status: "duplicate", reason: "Another Link comment from this customer on this post already owns the response" };
+      delivery.public = allowPublicReplies ? blocked : { status: "disabled" };
+      delivery.private = allowPrivateReplies ? blocked : { status: "disabled" };
+      log("repeat_customer_comment_skipped", { commentId: comment.id, originalCommentId: owner });
+      return;
+    }
+  }
   report.stage = "private delivery";
-  delivery.private = config.delivery.allowPrivateReplies
+  delivery.private = allowPrivateReplies
     ? await sendMetaAction(env, comment, "private", report.replies.privateReply)
     : { status: "disabled" };
 
   report.stage = "public delivery";
   delivery.public = { status: "disabled" };
-  if (config.delivery.allowPublicReplies) {
+  if (allowPublicReplies) {
     // Another webhook owns the in-flight DM and will handle the public reply.
     if (delivery.private.status === "duplicate" && delivery.private.previousStatus === "reserved") {
       delivery.public = { status: "not_attempted", reason: "private_send_in_progress_or_unresolved" };

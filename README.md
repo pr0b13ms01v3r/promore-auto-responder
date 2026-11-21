@@ -9,7 +9,7 @@ A Cloudflare Worker that responds to Instagram comments whose entire text is `Li
 3. In live mode, it checks Instagram eligibility and attempts the private DM first. Once Meta confirms the DM, the public reply includes one of six short confirmations, such as “We popped the link into your DMs.” If the DM is disabled or unconfirmed, the Worker uses the base public reply.
 4. The Worker sends an independent Slack report to the existing recipient and Shubhi. Reports include comment text, available Instagram links, the keyword result, drafts, delivery outcomes, and errors. Internal IDs, event type, library version, and delivery mode stay out of the Slack message.
 
-A SQLite Durable Object stores the reply library and prevents repeat Instagram send attempts for the same comment and action. See [Working.md](Working.md) for the processing flow, eligibility rules, and failure handling.
+A SQLite Durable Object stores the reply library and permits at most one public reply and one DM per customer per post. It also blocks repeat attempts for the same comment and action. Both sends are skipped when the customer or post ID is unavailable. See [Working.md](Working.md) for the processing flow, eligibility rules, and failure handling.
 
 ## Local development
 
@@ -64,7 +64,7 @@ Publishing validates and activates both lists together. Rollback swaps the activ
 
 ## Production deployment and verification
 
-Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only `Link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
+Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only `Link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. A separate test covers concurrent repeat comments from 70 customers and verifies the same customer can still request a link on a different post. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
 
 | Route | Purpose |
 | --- | --- |
@@ -74,4 +74,4 @@ Cloudflare Workers Builds deploys the production Worker from the GitHub `main` b
 | `PUT /admin/reply-library` | Validates and publishes both reply lists using bearer authentication. |
 | `POST /admin/reply-library/rollback` | Restores the previous library using bearer authentication. |
 
-After deployment, look for `webhook.status: "available"` and `replyLibrary.status: "ready"` with 200 entries per channel. A webhook 200 confirms ingestion. Use `meta_action_outcome` to trace the comment ID, action, status, and Meta response ID for confirmed sends. `duplicate_skipped` records the prior reservation status. `sendingEnabled` indicates that the required configuration is present and the library is ready. It does not test the Meta token. Review `reserved` or `failed_uncertain` outcomes before attempting manual recovery because Meta may already have accepted the send.
+After deployment, look for `webhook.status: "available"` and `replyLibrary.status: "ready"` with 200 entries per channel. A webhook 200 confirms ingestion. Use `meta_action_outcome` to trace the comment ID, action, status, and Meta response ID for confirmed sends. `duplicate_skipped` records the prior reservation status. `repeat_customer_comment_skipped` links suppressed repeat comments to the original comment that claimed the response. `sendingEnabled` indicates that the required configuration is present and the library is ready. It does not test the Meta token. Review `reserved` or `failed_uncertain` outcomes before attempting manual recovery because Meta may already have accepted the send.

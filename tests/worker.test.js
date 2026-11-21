@@ -68,7 +68,7 @@ async function worker(t, options = {}) {
       if (url.host === "graph.instagram.com") {
         if (options.metaAuthFailure) return Response.json({ error: { code: 190, type: "OAuthException" } }, { status: 401 });
         if (url.searchParams.get("fields") === "permalink") return Response.json({ permalink: "https://www.instagram.com/reel/LOOKUP_123/" });
-        if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: "456" }, ...options.eligibility });
+        if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: options.authorForComment ? options.authorForComment(url.pathname.split("/").at(-1)) : "456" }, ...options.eligibility });
         if (options.metaFailure) return Response.json({ error: { code: 1 } }, { status: 500 });
         if (url.pathname.endsWith("/messages")) {
           await options.beforeDm?.();
@@ -96,7 +96,7 @@ async function worker(t, options = {}) {
     });
     return response;
   };
-  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: extra.media, permalink: extra.permalink } }] }] }));
+  const comment = (id = "100", text = "Link", extra = {}) => post(JSON.stringify({ object: "instagram", entry: [{ id: extra.accountId ?? "321", changes: [{ field: extra.field ?? "comments", value: { id, text, media: Object.hasOwn(extra, "media") ? extra.media : { id: "400", permalink: "https://www.instagram.com/p/DEFAULT_123/" }, permalink: extra.permalink } }] }] }));
   const sends = () => calls.filter(c => c.url.host === "graph.instagram.com" && c.method === "POST");
   return { mf, calls, fetch, health, post, comment, sends, publish };
 }
@@ -371,4 +371,40 @@ test("only an exact Link comment is answered once per channel across concurrent 
     assert.equal(reserved, false);
     assert.equal(previousStatus, "sent");
   }
+});
+
+
+test("70 customers with repeated Link comments on one post receive at most one response pair each", { timeout: 30_000 }, async t => {
+  const persist = join(directory, "customer-post-dedup-state");
+  const options = {
+    persist,
+    bindings: { SLACK_BOT_TOKEN: "" },
+    authorForComment: id => id.startsWith("5") ? undefined : "9" + id.slice(-3)
+  };
+  const w = await worker(t, options);
+  const customers = Array.from({ length: 70 }, (_, index) => String(index + 100));
+  // Distinct comments by the same person arrive at the same time, along with a retry.
+  for (let offset = 0; offset < customers.length; offset += 10) {
+    const batch = customers.slice(offset, offset + 10);
+    const responses = await Promise.all(batch.flatMap(customer => [
+      w.comment("1" + customer), w.comment("2" + customer), w.comment("1" + customer)
+    ]));
+    assert.ok(responses.every(response => response.status === 200));
+  }
+  const dmComments = w.sends().filter(call => call.url.pathname.endsWith("/messages"))
+    .map(call => call.body.recipient.comment_id).sort();
+  const publicComments = w.sends().filter(call => call.url.pathname.endsWith("/replies"))
+    .map(call => call.url.pathname.split("/")[2]).sort();
+  assert.equal(dmComments.length, 70);
+  assert.deepEqual(publicComments, dmComments, "Only the winning comment gets either send");
+  assert.deepEqual(dmComments.map(id => id.slice(-3)).sort(), customers);
+
+  await w.mf.dispose();
+  const restored = await worker(t, { ...options, useStoredLibrary: true });
+  await restored.comment("3100");
+  await restored.comment("5100"); // Meta did not supply an author ID.
+  await restored.comment("4101", "Link", { media: null });
+  assert.equal(restored.sends().length, 0, "Restart and missing identities must not bypass the guard");
+  await restored.comment("4100", "Link", { media: { id: "401" } });
+  assert.equal(restored.sends().length, 2, "The same person can request a link on another post");
 });

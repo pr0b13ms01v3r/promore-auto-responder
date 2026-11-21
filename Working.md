@@ -77,6 +77,7 @@ Both channels are requested for every matching comment. Before delivery, the Wor
 4. An Instagram lookup of the comment using Graph API `v25.0`, returning the expected ID and a timestamp.
 5. A non-self comment when the author ID is available.
 6. A parseable timestamp younger than seven days and no more than five minutes into the future.
+7. A stable author ID from the Meta lookup or signed webhook, and a post ID from the signed webhook. The Worker skips both sends when either is missing.
 
 The eligibility check applies before either requested action, even when configuration permits only public replies. It is a local guard and does not replace Meta's permission or policy enforcement.
 
@@ -94,6 +95,8 @@ API calls with a confirmed Meta reply or message ID are marked `sent`. The outco
 ## Persistent deduplication
 
 All application ledger lookups deliberately use the existing Durable Object identity `promore-comment-actions-test-v2`. Despite its historical name, changing it would select a different store and lose access to existing deduplication history. The binding name, class name, migration tag, table schemas, and identity are preserved.
+
+The `post_responses` table gives the first eligible comment exclusive ownership of the response for each customer and post. A later comment from that customer on that post gets neither a public reply nor a DM. Retries of the owning comment are still governed by its individual delivery reservations. These claims begin with this release. Older reservations preserve comment-level deduplication but lack the author and post IDs needed to backfill customer-level history.
 
 The `reservations` table has a composite primary key `(comment_id, action)` and stores `status`, `created_at`, and `updated_at`. Public and private actions reserve independently. `reserve()` checks for an existing row and inserts only when absent. Both SQLite operations are synchronous and do not yield, preventing another reservation from interleaving within the object. SQL failures throw before a send can proceed.
 
