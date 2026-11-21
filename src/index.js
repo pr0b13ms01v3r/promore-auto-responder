@@ -54,6 +54,7 @@ function matchesTrigger(text, trigger) {
   const source = trigger.caseSensitive ? text : text.toLowerCase();
   return trigger.keywords.some(keyword => {
     const word = trigger.caseSensitive ? keyword : keyword.toLowerCase();
+    if (trigger.match === "exact") return source.trim() === word;
     if (trigger.match === "substring") return source.includes(word);
     let at = source.indexOf(word);
     while (at !== -1) {
@@ -199,13 +200,14 @@ async function notifySafely(env, comment, report) {
 async function reserveBeforeMetaSend(env, commentId, action) {
   const ledger = commentLedger(env);
   const result = await ledger.reserve(String(commentId), action);
-  log(result.reserved ? "meta_action_reserved" : "duplicate_skipped", { commentId: String(commentId), action });
+  if (result.reserved) log("meta_action_reserved", { commentId, action });
+  else log("duplicate_skipped", { commentId, action, previousStatus: result.previousStatus });
   return result;
 }
-async function markMetaOutcome(env, commentId, action, status) {
+async function markMetaOutcome(env, commentId, action, status, responseId) {
   const ledger = commentLedger(env);
   await ledger.mark(String(commentId), action, status);
-  log("meta_action_outcome", { commentId: String(commentId), action, status });
+  log("meta_action_outcome", { commentId, action, status, ...(responseId ? { responseId } : {}) });
 }
 
 const META_BASE = "https://graph.instagram.com/v25.0";
@@ -251,8 +253,11 @@ async function sendMetaAction(env, comment, action, text) {
     const receipt = await (action === "public"
       ? metaCall(env, "/" + encodeURIComponent(comment.id) + "/replies", { message: text })
       : metaCall(env, "/" + encodeURIComponent(String(env.META_IG_USER_ID)) + "/messages", { recipient: { comment_id: comment.id }, message: { text } }));
-    if (action === "private" && !receipt?.message_id) throw new Error("Meta response did not confirm the private message ID");
-    await markMetaOutcome(env, comment.id, action, "sent");
+    const responseId = action === "public" ? receipt?.id : receipt?.message_id;
+    if (typeof responseId !== "string" || !responseId.trim()) {
+      throw new Error(action === "public" ? "Meta response did not confirm the public reply ID" : "Meta response did not confirm the private message ID");
+    }
+    await markMetaOutcome(env, comment.id, action, "sent", responseId.slice(0, 256));
     return { status: "sent" };
   } catch (error) {
     await markMetaOutcome(env, comment.id, action, "failed_uncertain");
@@ -277,6 +282,11 @@ async function deliverReplies(env, comment, report) {
   report.stage = "public delivery";
   delivery.public = { status: "disabled" };
   if (config.delivery.allowPublicReplies) {
+    // Another webhook owns the in-flight DM and will handle the public reply.
+    if (delivery.private.status === "duplicate" && delivery.private.previousStatus === "reserved") {
+      delivery.public = { status: "not_attempted", reason: "private_send_in_progress_or_unresolved" };
+      return;
+    }
     const dmConfirmed = delivery.private.status === "sent" || delivery.private.previousStatus === "sent";
     const { publicReply, dmConfirmation } = report.replies;
     // Preserve the finished public template and separate the confirmation from its final sentence.

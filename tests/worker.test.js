@@ -48,6 +48,7 @@ async function worker(t, options = {}) {
     name: "promore-test", rootPath: directory, modulesRoot: directory, modules: [{ type: "ESModule", path: entry }, { type: "ESModule", path: options.scriptPath ?? bundle }],
     compatibilityDate: "2026-10-26", cf: false,
     log: new Log(LogLevel.NONE),
+    handleStructuredLogs: options.handleStructuredLogs,
     durableObjects: { PROMORE_COMMENT_LEDGER: { className: "PromoreCommentLedger", useSQLite: true } },
     bindings: {
       META_APP_SECRET: fixture, META_VERIFY_TOKEN: fixture,
@@ -70,6 +71,7 @@ async function worker(t, options = {}) {
         if (request.method === "GET") return Response.json({ id: url.pathname.split("/").at(-1), timestamp: new Date().toISOString(), from: { id: "456" }, ...options.eligibility });
         if (options.metaFailure) return Response.json({ error: { code: 1 } }, { status: 500 });
         if (url.pathname.endsWith("/messages")) {
+          await options.beforeDm?.();
           return Response.json(options.missingReceipt ? {} : { message_id: "sent-dm-fixture" });
         }
         return Response.json({ id: "sent-fixture" });
@@ -127,7 +129,7 @@ test("routing, health, subscription, HMAC, JSON, size limits, and diagnostics", 
 
 test("matching, approved link selection, private-first sends, Slack report, and duplicates", async t => {
   const w = await worker(t);
-  await w.comment("100", "LINK magnetic");
+  await w.comment("100", "  LINK  ");
   assert.equal(w.sends().length, 2);
   assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
   assert.ok(library.privateReplies.some(template => template.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
@@ -310,4 +312,63 @@ test("Meta authentication failure preserves comment and post links in both Slack
   assert.equal(reports.filter(c => c.body.text.includes("Post link unavailable") &&
     c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 2);
   assert.equal(w.sends().length, 0);
+});
+
+
+test("only an exact Link comment is answered once per channel across concurrent webhooks and restart", { timeout: 15_000 }, async t => {
+  const persist = join(directory, "webhook-dedup-state");
+  const privateStarted = Promise.withResolvers();
+  const releasePrivate = Promise.withResolvers();
+  const outcomes = [];
+  const w = await worker(t, {
+    persist,
+    handleStructuredLogs: ({ message }) => {
+      if (message.startsWith("{")) {
+        const entry = JSON.parse(message);
+        if (entry.event === "meta_action_outcome") outcomes.push(entry);
+      }
+    },
+    beforeDm: async () => {
+      privateStarted.resolve();
+      await releasePrivate.promise;
+    }
+  });
+
+  for (const [index, text] of ["Nice nails", "Please send the link", "Link!", "blinking"].entries()) {
+    assert.equal((await w.comment(String(200 + index), text)).status, 200);
+  }
+  assert.equal(w.sends().length, 0, "unrelated and partial matches must not trigger either channel");
+
+  const id = "99999999999999999";
+  const first = w.comment(id, "  LiNk  ");
+  try {
+    await Promise.race([privateStarted.promise, first.then(() => assert.fail("matching webhook completed without sending a DM"))]);
+    const duplicates = await Promise.all(Array.from({ length: 5 }, () => w.comment(id, "Link")));
+    assert.ok(duplicates.every(response => response.status === 200));
+    assert.deepEqual(w.sends().map(call => call.url.pathname), ["/v25.0/123/messages"]);
+  } finally {
+    releasePrivate.resolve();
+    await first;
+  }
+  assert.deepEqual(w.sends().map(call => call.url.pathname), [
+    "/v25.0/123/messages", "/v25.0/" + id + "/replies"
+  ]);
+  assert.equal(w.sends()[0].body.recipient.comment_id, id);
+  assert.match(w.sends()[1].body.message, dmConfirmation);
+
+  await w.mf.dispose();
+  assert.deepEqual(outcomes.map(({ commentId, action, status, responseId }) => ({ commentId, action, status, responseId })), [
+    { commentId: id, action: "private", status: "sent", responseId: "sent-dm-fixture" },
+    { commentId: id, action: "public", status: "sent", responseId: "sent-fixture" }
+  ]);
+  const restored = await worker(t, { persist, useStoredLibrary: true });
+  assert.equal((await restored.comment(id)).status, 200);
+  assert.equal(restored.sends().length, 0, "restarting the Worker must not reset send history");
+  const { PROMORE_COMMENT_LEDGER: namespace } = await restored.mf.getBindings();
+  const ledger = namespace.get(namespace.idFromName("promore-comment-actions-test-v2"));
+  for (const action of ["private", "public"]) {
+    const { reserved, previousStatus } = await ledger.reserve(id, action);
+    assert.equal(reserved, false);
+    assert.equal(previousStatus, "sent");
+  }
 });

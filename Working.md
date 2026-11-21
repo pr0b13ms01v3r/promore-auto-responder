@@ -49,7 +49,7 @@ Valid JSON is inspected for `entry[].changes[]` with `field` equal to `comments`
 
 ## Trigger and link selection
 
-When `enabled` is false, processing stops before keyword checks or notifications. Otherwise each comment is checked against the configured keywords. Case-insensitive matching lowercases the source and keyword. Substring mode accepts any occurrence; whole-word mode requires the neighboring characters to be absent or outside ASCII letters and digits. For example, `LINK!` matches the default trigger, while `blinking` does not. Underscores and non-ASCII letters count as boundaries under this existing rule.
+When `enabled` is false, processing stops before keyword checks or notifications. The production trigger uses exact matching: `Link` and ` LINK ` match, while `Link!`, `please send the link`, and unrelated comments do not. Whole-word and substring modes remain available as configuration options.
 
 Unmatched comments generate a skip log and, when enabled and configured, a Slack report. A Meta media lookup can still run to enrich the post shortcode for the Slack report.
 
@@ -89,7 +89,7 @@ Each send reserves its comment/action pair before the API call:
 | Private | `/{META_IG_USER_ID}/messages` | `recipient.comment_id` and `message.text` |
 | Public | `/{comment_id}/replies` | `message` |
 
-Successful API calls are marked `sent`. API errors or failures while marking success enter the failure path and attempt to mark `failed_uncertain`. If the outcome write itself fails, processing reports an error; the original reservation still blocks retries. Private failures returned as `failed_uncertain` do not automatically prevent the separate public action, but the public promise guard still applies.
+API calls with a confirmed Meta reply or message ID are marked `sent`. The outcome log includes that response ID and the original comment ID. API errors or failures while marking success enter the failure path and attempt to mark `failed_uncertain`. If the outcome write itself fails, processing reports an error; the original reservation still blocks retries. Private failures returned as `failed_uncertain` do not automatically prevent the separate public action, but the public promise guard still applies.
 
 ## Persistent deduplication
 
@@ -99,7 +99,7 @@ The `reservations` table has a composite primary key `(comment_id, action)` and 
 
 An existing row blocks another send regardless of whether its status is `reserved`, `sent`, or `failed_uncertain`. Reservations never expire. This provides at-most-one application send attempt per comment/action, rather than guaranteed delivery: interruption after reservation can prevent a send, and network ambiguity can leave an uncertain result. Manual recovery must examine the real external outcome first.
 
-The ledger does not deduplicate eligibility lookups or Slack reports. Repeated webhooks can incur those operations while Instagram sends remain blocked.
+If a concurrent webhook finds a private send still reserved, it leaves the public action to the first request. The ledger does not deduplicate eligibility lookups or Slack reports. Repeated webhooks can incur those operations while Instagram sends remain blocked.
 
 ## Diagnostics, health, and Slack
 
@@ -113,6 +113,6 @@ Application logs record IDs, states, and errors. The webhook health endpoint rep
 
 ## Validation and operational limits
 
-Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
+Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. The permanent end-to-end regression sends repeated signed webhooks for one exact `Link` comment, verifies one attempt per enabled channel, checks both persisted `sent` records, and confirms other comments send neither action. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
 
 External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. The Worker validates the webhook envelope and change lists before processing signed JSON. Link and public-promise checks are deliberately preserved heuristics.
