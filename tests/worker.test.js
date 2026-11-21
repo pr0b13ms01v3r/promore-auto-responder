@@ -129,7 +129,7 @@ test("routing, health, subscription, HMAC, JSON, size limits, and diagnostics", 
 
 test("matching, approved link selection, private-first sends, Slack report, and duplicates", async t => {
   const w = await worker(t);
-  await w.comment("100", "  LINK  ");
+  await w.comment("100", "Please send me the LINK!");
   assert.equal(w.sends().length, 2);
   assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
   assert.ok(library.privateReplies.some(template => template.replace("{link}", approvedLink) === w.sends()[0].body.message.text));
@@ -315,7 +315,7 @@ test("Meta authentication failure preserves comment and post links in both Slack
 });
 
 
-test("only an exact Link comment is answered once per channel across concurrent webhooks and restart", { timeout: 15_000 }, async t => {
+test("a whole-word link request is answered once per channel across concurrent webhooks and restart", { timeout: 15_000 }, async t => {
   const persist = join(directory, "webhook-dedup-state");
   const privateStarted = Promise.withResolvers();
   const releasePrivate = Promise.withResolvers();
@@ -334,13 +334,13 @@ test("only an exact Link comment is answered once per channel across concurrent 
     }
   });
 
-  for (const [index, text] of ["Nice nails", "Please send the link", "Link!", "blinking"].entries()) {
+  for (const [index, text] of ["Nice nails", "blinking", "hyperlink", "linktree"].entries()) {
     assert.equal((await w.comment(String(200 + index), text)).status, 200);
   }
   assert.equal(w.sends().length, 0, "unrelated and partial matches must not trigger either channel");
 
   const id = "99999999999999999";
-  const first = w.comment(id, "  LiNk  ");
+  const first = w.comment(id, "Could I get the LiNk, please?");
   try {
     await Promise.race([privateStarted.promise, first.then(() => assert.fail("matching webhook completed without sending a DM"))]);
     const duplicates = await Promise.all(Array.from({ length: 5 }, () => w.comment(id, "Link")));

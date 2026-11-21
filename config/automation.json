@@ -6,7 +6,7 @@
       "link"
     ],
     "caseSensitive": false,
-    "match": "exact"
+    "match": "whole_word"
   },
   "delivery": {
     "mode": "live",

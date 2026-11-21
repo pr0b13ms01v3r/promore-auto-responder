@@ -49,7 +49,7 @@ Valid JSON is inspected for `entry[].changes[]` with `field` equal to `comments`
 
 ## Trigger and link selection
 
-When `enabled` is false, processing stops before keyword checks or notifications. The production trigger uses exact matching: `Link` and ` LINK ` match, while `Link!`, `please send the link`, and unrelated comments do not. Whole-word and substring modes remain available as configuration options.
+When `enabled` is false, processing stops before keyword checks or notifications. The production trigger uses case-insensitive whole-word matching. `Link`, `Link!`, and `please send me the link` qualify. `blinking`, `hyperlink`, and comments without the word do not. Exact and substring modes remain available as configuration options.
 
 Unmatched comments generate a skip log and, when enabled and configured, a Slack report. A Meta media lookup can still run to enrich the post shortcode for the Slack report.
 
@@ -116,6 +116,6 @@ Application logs record IDs, states, and errors. The webhook health endpoint rep
 
 ## Validation and operational limits
 
-Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. The permanent end-to-end regression sends repeated signed webhooks for one exact `Link` comment, verifies one attempt per enabled channel, checks both persisted `sent` records, and confirms other comments send neither action. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
+Run `npm test`. The suite bundles the Worker and executes it in Miniflare with real local SQLite and mocked outbound API responses. It checks successful and failed ingestion, library validation and rollback, delivery guards, duplicate handling, Slack fan-out and failure links, configuration switches, concurrent reservations, and persistence across runtime restart. The permanent end-to-end regression sends repeated signed webhooks for one comment with `link` in a sentence, verifies one attempt per enabled channel, checks both persisted `sent` records, and confirms other comments send neither action. Temporary compiled variants exercise configuration switches without editing the checked-in configuration. No production credentials or real messages are involved.
 
 External authentication, model availability, Meta permissions, rate limits, and deployed Cloudflare migrations require separate integration verification. There is no durable processing queue, automatic retry/backoff, reservation expiry, or recovery API. Background work remains subject to Workers execution limits. The Worker validates the webhook envelope and change lists before processing signed JSON. Link and public-promise checks are deliberately preserved heuristics.

@@ -1,10 +1,10 @@
 # Promore Auto Responder
 
-A Cloudflare Worker that responds to Instagram comments whose entire text is `Link`, ignoring case and surrounding whitespace. Other comments get neither a public reply nor an Instagram DM. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
+A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
 ## What happens when someone comments
 
-1. The Worker verifies the Meta webhook signature and checks for the exact keyword without regard to case.
+1. The Worker verifies the Meta webhook signature and checks for the whole word `link` without regard to case.
 2. For a match, it picks one of 200 public replies and one of 200 DM templates, then inserts the approved product URL into the DM.
 3. In live mode, it checks Instagram eligibility and attempts the private DM first. Once Meta confirms the DM, the public reply includes one of six short confirmations, such as “We popped the link into your DMs.” If the DM is disabled or unconfirmed, the Worker uses the base public reply.
 4. The Worker sends an independent Slack report to the existing recipient and Shubhi. Reports include comment text, available Instagram links, the keyword result, drafts, delivery outcomes, and errors. Internal IDs, event type, library version, and delivery mode stay out of the Slack message.
@@ -64,7 +64,7 @@ Publishing validates and activates both lists together. Rollback swaps the activ
 
 ## Production deployment and verification
 
-Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only `Link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. A separate test covers concurrent repeat comments from 70 customers and verifies the same customer can still request a link on a different post. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
+Cloudflare Workers Builds deploys the production Worker from the GitHub `main` branch. Run `npm test` before pushing. The suite includes a check that only a comment containing the whole word `link` gets an Instagram response and repeated signed webhooks send at most one DM and one public reply per comment, even after a restart. A separate test covers concurrent repeat comments from 70 customers and verifies the same customer can still request a link on a different post. Then check the Cloudflare build result and [production health](https://promore-auto-responder.developer-hrishikesh.workers.dev/health). For a manual deployment from a Cloudflare-authenticated environment, use `npm run deploy`.
 
 | Route | Purpose |
 | --- | --- |
