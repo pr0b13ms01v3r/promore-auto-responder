@@ -138,7 +138,7 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   assert.ok(library.publicReplies.some(reply => publicText.startsWith(reply)));
   assert.match(publicText, dmConfirmation);
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
-  assert.deepEqual(reports.map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
+  assert.deepEqual(reports.map(c => c.body.channel), ["vertical-tech-ai-auto"]);
   assert.ok(reports.every(c => c.body.text.includes("*Private DM:* sent") && c.body.text.includes(publicText)));
   for (const report of reports) {
     assert.doesNotMatch(report.body.text, /\*(?:Comment ID|Media ID|Account ID|Event|Reply library|Delivery mode):\*/);
@@ -146,8 +146,27 @@ test("matching, approved link selection, private-first sends, Slack report, and 
   await w.comment();
   assert.equal(w.sends().length, 2, "repeat webhook must not send twice");
   await w.comment("101", "blinking");
-  assert.equal(w.calls.filter(c => c.url.pathname === "/api/chat.postMessage").length, 6);
+  assert.equal(w.calls.filter(c => c.url.pathname === "/api/chat.postMessage").length, 3);
   assert.ok(w.calls.every(c => c.url.host !== "api.openai.com"));
+});
+
+test("Demo comments, in any letter case, get a public reply and the demo link by DM, tracked apart from Link", async t => {
+  const w = await worker(t);
+  const demoLink = "https://www.youtube.com/watch?v=ludGiZ3SXXE";
+  await w.comment("200", "DEMO please");
+  assert.equal(w.sends().length, 2);
+  assert.equal(w.sends()[0].url.pathname, "/v25.0/123/messages");
+  assert.ok(w.sends()[0].body.message.text.includes(demoLink));
+  assert.ok(!w.sends()[0].body.message.text.includes("promorecosmetics.com"));
+  assert.equal(w.sends()[1].url.pathname, "/v25.0/200/replies");
+  assert.doesNotMatch(w.sends()[1].body.message, /https?:/);
+  await w.comment("201", "demo");
+  assert.equal(w.sends().length, 2, "same customer, same post: only one Demo response");
+  await w.comment("202", "Link");
+  assert.equal(w.sends().length, 4, "a Link comment is not blocked by an earlier Demo comment");
+  assert.ok(w.sends()[2].body.message.text.includes(approvedLink));
+  await w.comment("203", "demonstration");
+  assert.equal(w.sends().length, 4, "demo must be a whole word");
 });
 
 test("library administration authenticates, validates both batches, preserves active state and rolls back", async t => {
@@ -240,10 +259,13 @@ test("missing credentials and Slack failures preserve isolation", async t => {
   const noMeta = await worker(t, { bindings: { META_IG_ACCESS_TOKEN: "" } });
   assert.equal((await noMeta.comment()).status, 200);
   assert.equal(noMeta.sends().length, 0);
-  const slack = await worker(t, { slackFailure: "D_LOCAL" });
+  const slack = await worker(t, { slackFailure: "vertical-tech-ai-auto" });
   await slack.comment();
   assert.equal(slack.sends().length, 2);
-  assert.deepEqual(slack.calls.filter(c => c.url.pathname === "/api/chat.postMessage").map(c => c.body.channel).sort(), ["D0B4LPR9JG7", "D_LOCAL"]);
+  assert.deepEqual(slack.calls.filter(c => c.url.pathname === "/api/chat.postMessage").map(c => c.body.channel), ["vertical-tech-ai-auto"]);
+  const allDown = await worker(t, { slackFailure: "all" });
+  assert.equal((await allDown.comment()).status, 200);
+  assert.equal(allDown.sends().length, 2);
 });
 
 test("dry-run and per-action flags remain supported configuration paths", async t => {
@@ -291,8 +313,8 @@ test("post shortcodes use webhook links or media lookups without extra AI calls"
   await w.comment("302", "Link", { media: { id: "401" } });
   await w.comment("303", "Nice!", { media: { id: "402" } });
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
-  assert.equal(reports.filter(c => c.body.text.includes("Open post · DIRECT_123")).length, 2);
-  assert.equal(reports.filter(c => c.body.text.includes("Open post · LOOKUP_123")).length, 4);
+  assert.equal(reports.filter(c => c.body.text.includes("Open post · DIRECT_123")).length, 1);
+  assert.equal(reports.filter(c => c.body.text.includes("Open post · LOOKUP_123")).length, 2);
   assert.equal(w.calls.filter(c => c.url.searchParams.get("fields") === "permalink").length, 2);
   assert.equal(w.calls.filter(c => c.url.host === "api.openai.com").length, 0);
   assert.equal(w.sends().length, 4);
@@ -308,9 +330,9 @@ test("Meta authentication failure preserves comment and post links in both Slack
   const reports = w.calls.filter(c => c.url.pathname === "/api/chat.postMessage");
   assert.equal(reports.filter(c => c.body.text.includes("|Open comment>") &&
     c.body.text.includes("|Open post · DIRECT_123>") && c.body.text.includes("code=190") &&
-    c.body.text.includes("Instagram eligibility")).length, 2);
+    c.body.text.includes("Instagram eligibility")).length, 1);
   assert.equal(reports.filter(c => c.body.text.includes("Post link unavailable") &&
-    c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 2);
+    c.body.text.includes("*Post lookup:* Meta HTTP 401")).length, 1);
   assert.equal(w.sends().length, 0);
 });
 

@@ -1,6 +1,6 @@
 export { PromoreCommentLedger } from "./promore-comment-ledger.js";
 import { log, LOG_VERSION } from "./logging.js";
-import { selectReplies, validateLibrary, HAS_URL, DM_PROMISE } from "./reply-library.js";
+import { selectReplies, selectDemoReplies, validateLibrary, HAS_URL, DM_PROMISE } from "./reply-library.js";
 import config from "../config/automation.json";
 
 const encoder = new TextEncoder();
@@ -176,7 +176,7 @@ async function notifySafely(env, comment, report) {
     "📍 *Instagram:* " + slackLocation(comment),
     ...(comment.username ? ["*Commenter:* @" + escapeSlack(comment.username)] : []),
     ...(comment.timestamp ? ["*Comment time:* " + escapeSlack(comment.timestamp)] : []),
-    "*Keyword:* " + (skipped ? "No match" : "Matched"),
+    "*Keyword:* " + (skipped ? "No match" : report.flow === "demo" ? "Matched (Demo)" : "Matched"),
     ...["public", "private"].map(action => {
       const outcome = delivery?.[action];
       const detail = outcome?.error ?? outcome?.reason;
@@ -188,27 +188,19 @@ async function notifySafely(env, comment, report) {
     ...(comment.locationError ? ["*Post lookup:* " + escapeSlack(comment.locationError)] : [])
   ].join("\n");
 
-  const shubhi = config.notifications.slack.shubhiChannelId;
-  const post = channel => slackCall(env.SLACK_BOT_TOKEN, "chat.postMessage", {
-    channel, text, unfurl_links: false, unfurl_media: false
-  });
-  const recipients = [
-    ["existing", async () => {
-      if (!env.SLACK_USER_ID) throw new Error("SLACK_USER_ID missing");
-      const opened = await slackCall(env.SLACK_BOT_TOKEN, "conversations.open", { users: env.SLACK_USER_ID });
-      if (!opened.channel?.id) throw new Error("Slack did not return a DM channel");
-      if (opened.channel.id !== shubhi) await post(opened.channel.id);
-    }],
-    ["shubhi", () => post(shubhi)]
-  ];
-  await Promise.all(recipients.map(async ([recipient, send]) => {
-    try {
-      await send();
-      log("slack_notification_sent", { commentId: comment.id, recipient });
-    } catch (failure) {
-      log("slack_notification_failed", { commentId: comment.id, recipient, error: String(failure.message).slice(0, 150) }, "error");
-    }
-  }));
+  const channel = config.notifications.slack.channel;
+  if (!channel) {
+    log("slack_notification_unavailable", { commentId: comment.id, reason: "missing_channel" }, "warn");
+    return;
+  }
+  try {
+    await slackCall(env.SLACK_BOT_TOKEN, "chat.postMessage", {
+      channel, text, unfurl_links: false, unfurl_media: false
+    });
+    log("slack_notification_sent", { commentId: comment.id, recipient: "channel" });
+  } catch (failure) {
+    log("slack_notification_failed", { commentId: comment.id, recipient: "channel", error: String(failure.message).slice(0, 150) }, "error");
+  }
 }
 
 // Reserve only immediately before an actual Meta send, never during dry-run.
@@ -301,9 +293,10 @@ async function deliverReplies(env, comment, report) {
   const { allowPublicReplies, allowPrivateReplies } = config.delivery;
   if (allowPublicReplies || allowPrivateReplies) {
     report.stage = "customer and post deduplication";
-    const owner = await commentLedger(env).claimPostResponse(comment.mediaId, authorId, comment.id);
+    // "Demo" requests are tracked separately so a Link comment never blocks a Demo reply on the same post.
+    const owner = await commentLedger(env).claimPostResponse(comment.mediaId, authorId, comment.id, report.flow);
     if (owner !== comment.id) {
-      const blocked = { status: "duplicate", reason: "Another Link comment from this customer on this post already owns the response" };
+      const blocked = { status: "duplicate", reason: "Another comment from this customer on this post already owns the response" };
       delivery.public = allowPublicReplies ? blocked : { status: "disabled" };
       delivery.private = allowPrivateReplies ? blocked : { status: "disabled" };
       log("repeat_customer_comment_skipped", { commentId: comment.id, originalCommentId: owner });
@@ -339,18 +332,26 @@ async function processComments(comments, env) {
       log("comment_skipped", { commentId: comment.id, reason: "ignored_commenter", source: "webhook" });
       continue;
     }
-    const report = { skipped: !matchesTrigger(comment.text, config.trigger), stage: "post lookup" };
+    const isDemo = Boolean(config.demo) && matchesTrigger(comment.text, config.demo.trigger);
+    const report = { skipped: !isDemo && !matchesTrigger(comment.text, config.trigger), stage: "post lookup", flow: isDemo ? "demo" : "link" };
     try {
       await enrichPostShortcode(env, comment);
       if (report.skipped) {
         log("comment_skipped", { commentId: comment.id, postShortcode: comment.postShortcode ?? null, reason: "no_link_request" });
       } else {
         report.stage = "reply library selection";
-        const library = await commentLedger(env).getReplyLibrary();
-        if (!library) throw new Error("No active reply library");
-        const link = new URL(selectLink(comment.text)?.url);
+        let link, replies;
+        if (isDemo) {
+          link = new URL(config.demo.url);
+        } else {
+          const library = await commentLedger(env).getReplyLibrary();
+          if (!library) throw new Error("No active reply library");
+          link = new URL(selectLink(comment.text)?.url);
+        }
         if (link.protocol !== "https:" || link.username || link.password) throw new Error("Invalid approved link");
-        const replies = await selectReplies(library, comment.id, link.href);
+        replies = isDemo
+          ? await selectDemoReplies(config.demo, comment.id, link.href)
+          : await selectReplies(await commentLedger(env).getReplyLibrary(), comment.id, link.href);
         if (HAS_URL.test(replies.publicReply) || DM_PROMISE.test(replies.publicReply) || replies.privateReply.length > 1000) {
           throw new Error("Selected reply failed delivery validation");
         }
@@ -411,14 +412,15 @@ async function getHealth(env) {
     configuration: {
       metaSignatureSecretConfigured: Boolean(env.META_APP_SECRET),
       metaVerificationTokenConfigured: Boolean(env.META_VERIFY_TOKEN),
-      slackConfigured: Boolean(env.SLACK_BOT_TOKEN && env.SLACK_USER_ID),
+      slackConfigured: Boolean(env.SLACK_BOT_TOKEN && config.notifications?.slack?.channel),
       durableObjectConfigured: Boolean(env.PROMORE_COMMENT_LEDGER)
     },
     deliveryMode: config.delivery.mode,
     sendingEnabled: liveReady(env) && replyLibrary.status === "ready",
     metaSendingCredentialsConfigured: Boolean(env.META_IG_ACCESS_TOKEN && env.META_IG_USER_ID),
     webhookAccountIdConfigured: Boolean(env.META_IG_WEBHOOK_ACCOUNT_ID),
-    trigger: config.trigger
+    trigger: config.trigger,
+    demoTrigger: config.demo?.trigger ?? null
   };
 }
 

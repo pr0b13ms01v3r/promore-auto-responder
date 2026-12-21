@@ -2,12 +2,16 @@
 
 A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. Comments from `@promore.cosmetics` are skipped even when they mention `link`. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
+## Demo requests
+
+A comment containing the whole word `demo` (any letter case) gets a public reply and a DM with the demo video link. The keyword, link and reply texts are in the `demo` block of [config/automation.json](config/automation.json); they do not use the stored reply library. Demo and Link responses are deduplicated separately, so one customer can get one of each per post. If a comment contains both words, Demo wins.
+
 ## What happens when someone comments
 
 1. The Worker verifies the Meta webhook signature and checks for the whole word `link` without regard to case.
 2. For a match, it picks one of 200 public replies and one of 200 DM templates, then inserts the approved product URL into the DM.
 3. In live mode, it checks Instagram eligibility and attempts the private DM first. Once Meta confirms the DM, the public reply includes one of six short confirmations, such as “We popped the link into your DMs.” If the DM is disabled or unconfirmed, the Worker uses the base public reply.
-4. The Worker sends an independent Slack report to the existing recipient and Shubhi. Reports include comment text, available Instagram links, the keyword result, drafts, delivery outcomes, and errors. Internal IDs, event type, library version, and delivery mode stay out of the Slack message.
+4. The Worker posts one Slack report to the `vertical-tech-ai-auto` channel (set in `config/automation.json`). No DMs are sent. Reports include comment text, available Instagram links, the keyword result, drafts, delivery outcomes, and errors. Internal IDs, event type, library version, and delivery mode stay out of the Slack message.
 
 A SQLite Durable Object stores the reply library and permits at most one public reply and one DM per customer per post. It also blocks repeat attempts for the same comment and action. Both sends are skipped when the customer or post ID is unavailable. See [Working.md](Working.md) for the processing flow, eligibility rules, and failure handling.
 
@@ -35,7 +39,7 @@ Edit [config/automation.json](config/automation.json) to change keywords, ignore
 | `META_IG_USER_ID` | Instagram sending account and self-comment check. |
 | `META_IG_WEBHOOK_ACCOUNT_ID` | Expected account ID in webhook entries. |
 | `SLACK_BOT_TOKEN` | Opens and posts to Slack DMs. Needs `im:write` and `chat:write`. |
-| `SLACK_USER_ID` | Existing Slack recipient. The bot also needs access to Shubhi’s configured DM channel `D0B4LPR9JG7`. |
+| `SLACK_USER_ID` | No longer used for reports. The bot must be a member of the configured channel. |
 | `REPLY_LIBRARY_ADMIN_TOKEN` | Authorizes manual library publication and rollback. |
 | `PROMORE_COMMENT_LEDGER` | SQLite Durable Object binding managed by Wrangler. |
 

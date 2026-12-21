@@ -1,6 +1,8 @@
 {
   "enabled": true,
-  "ignoredCommenterUsernames": ["promore.cosmetics"],
+  "ignoredCommenterUsernames": [
+    "promore.cosmetics"
+  ],
   "trigger": {
     "mode": "keyword",
     "keywords": [
@@ -33,7 +35,32 @@
   "notifications": {
     "slack": {
       "enabled": true,
-      "shubhiChannelId": "D0B4LPR9JG7"
+      "channel": "vertical-tech-ai-auto"
     }
+  },
+  "demo": {
+    "trigger": {
+      "mode": "keyword",
+      "keywords": [
+        "demo"
+      ],
+      "caseSensitive": false,
+      "match": "whole_word"
+    },
+    "url": "https://www.youtube.com/watch?v=ludGiZ3SXXE",
+    "publicReplies": [
+      "Thanks for asking! The demo video is on its way to you.",
+      "Great pick, you will love seeing it in action. Demo coming up.",
+      "Happy to show you how it works. Your demo is on its way.",
+      "Love the curiosity! We have a demo ready for you.",
+      "You asked, we deliver. The demo video is heading your way."
+    ],
+    "privateReplies": [
+      "Here is the demo you asked for. {link} Hope you enjoy watching it.",
+      "Thanks for your interest! Watch the demo here. {link}",
+      "Your demo is ready. {link} Let us know what you think.",
+      "Here is the video showing how it works. {link} Enjoy!",
+      "Happy to share the demo with you. {link} Have a look whenever you like."
+    ]
   }
 }

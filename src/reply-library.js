@@ -48,6 +48,17 @@ export function validateLibrary(library) {
   };
 }
 
+// Replies for the "Demo" flow come from config instead of the stored library.
+export async function selectDemoReplies(demo, commentId, link) {
+  const digest = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("demo:" + commentId)));
+  return {
+    version: "demo",
+    dmConfirmation: DM_CONFIRMATIONS[digest.getUint32(8) % DM_CONFIRMATIONS.length],
+    publicReply: demo.publicReplies[digest.getUint32(0) % demo.publicReplies.length],
+    privateReply: demo.privateReplies[digest.getUint32(4) % demo.privateReplies.length].replace(LINK_TOKEN, () => link)
+  };
+}
+
 export async function selectReplies(library, commentId, link) {
   const digest = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(library.version + ":" + commentId)));
   return {

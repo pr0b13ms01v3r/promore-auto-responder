@@ -87,10 +87,13 @@ export class PromoreCommentLedger extends DurableObject {
     return { events, lastWebhookAttempt: events.received?.lastSeen ?? null, lastVerifiedWebhook: events.verified?.lastSeen ?? null };
   }
 
-  async claimPostResponse(mediaId, authorId, commentId) {
+  async claimPostResponse(mediaId, authorId, commentId, scope = "link") {
     if (![mediaId, authorId, commentId].every(id => typeof id === "string" && /^[1-9]\d{0,63}$/.test(id))) {
       throw new Error("Invalid response scope identifiers");
     }
+    if (!["link", "demo"].includes(scope)) throw new Error("Invalid response scope");
+    // Link rows keep the bare media ID so existing records stay valid.
+    if (scope !== "link") mediaId = scope + ":" + mediaId;
     // No await between these SQLite calls. Only one comment can own this pair.
     const existing = this.ctx.storage.sql.exec(
       "SELECT comment_id FROM post_responses WHERE media_id = ? AND author_id = ?", mediaId, authorId
