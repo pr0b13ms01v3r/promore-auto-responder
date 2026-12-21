@@ -42,10 +42,16 @@
     "trigger": {
       "mode": "keyword",
       "keywords": [
-        "demo"
+        "demo",
+        "demos",
+        "demoo",
+        "demooo",
+        "demonstration",
+        "डेमो"
       ],
       "caseSensitive": false,
-      "match": "whole_word"
+      "match": "whole_word",
+      "ignoreTagsAndUrls": true
     },
     "url": "https://www.youtube.com/watch?v=ludGiZ3SXXE",
     "publicReplies": [

@@ -49,8 +49,16 @@ async function verifySignature(payload, signature, secret) {
   const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, payload));
   return safeCompare(digest, new Uint8Array(hex.match(/.{2}/g).map(x => parseInt(x, 16))));
 }
+// Tags, hashtags and web addresses are not requests: "@demo_store", "#demo" and "demo.com" must not trigger.
+function stripTagsAndUrls(text) {
+  return text.normalize("NFKC")
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, " ")
+    .replace(/\S+\.(?:com|in|co|net|org|io|shop|store|app|me)\b\S*/gi, " ")
+    .replace(/[@#][\p{L}\p{N}._]+/gu, " ");
+}
 function matchesTrigger(text, trigger) {
   if (trigger.mode !== "keyword") return false;
+  if (trigger.ignoreTagsAndUrls) text = stripTagsAndUrls(text);
   const source = trigger.caseSensitive ? text : text.toLowerCase();
   return trigger.keywords.some(keyword => {
     const word = trigger.caseSensitive ? keyword : keyword.toLowerCase();

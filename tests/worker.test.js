@@ -169,6 +169,15 @@ test("Demo comments, in any letter case, get a public reply and the demo link by
   assert.equal(w.sends().length, 4, "demo must be a whole word");
 });
 
+test("Demo matches inside sentences and spelling variants, but not tags, hashtags or web addresses", async t => {
+  const w = await worker(t, { authorForComment: commentId => "7" + commentId });
+  const should = ["is there a demo of this?", "Show me DEMOS pls", "demoo", "Ｄｅｍｏ", "need a demonstration", "डेमो चाहिए", "no demo.thanks"];
+  const shouldNot = ["@demo_store check this", "#demo", "see demo.com", "https://example.com/demo", "demographic", "@a_demo.b nice"];
+  let id = 300, expected = 0;
+  for (const text of should) { await w.comment(String(id++), text); expected += 2; assert.equal(w.sends().length, expected, "should match: " + text); }
+  for (const text of shouldNot) { await w.comment(String(id++), text); assert.equal(w.sends().length, expected, "should not match: " + text); }
+});
+
 test("library administration authenticates, validates both batches, preserves active state and rolls back", async t => {
   const w = await worker(t, { useStoredLibrary: true, persist: join(directory, "library-state") });
   const startup = await Promise.all([w.health(), w.health()]);
