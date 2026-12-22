@@ -214,7 +214,53 @@ Decisions worth knowing:
 - **No AI at runtime.** Keyword matching is predictable and free. An optional AI intent check was discussed. The suggested design is keywords first, then AI only on non-matching comments in report-only mode so accuracy can be measured before it is allowed to send.
 - **Public replies never contain a link or a "sent you a DM" promise** unless the DM was confirmed. The validators enforce this.
 
-## 11. Known limitations and open items
+## 11. Edge cases that are handled
+
+Each item below is implemented in the code and covered by a test in `tests/worker.test.js` unless it says otherwise. Section 12 lists what is not handled.
+
+**Which comments trigger a reply**
+- The keyword must be a whole word, in any letter case. `Demo`, `DEMO please`, `demo!` and "is there a demo of this?" match. `demographic` and `blinking` do not.
+- Demo also matches `demos`, `demoo`, `demooo`, `demonstration` and `डेमो`, and full-width letters such as `Ｄｅｍｏ`.
+- Demo ignores text inside `@mentions`, `#hashtags` and web addresses, so `@demo_store`, `#demo`, `demo.com` and `https://example.com/demo` do nothing.
+- A comment containing both "link" and "demo" gets the Demo flow only.
+- Comments from `@promore.cosmetics` are ignored, whether the webhook or the Meta lookup identifies them.
+- Comments that match nothing still get a "No match" line in Slack.
+
+**Webhook safety**
+- A webhook with a missing or wrong signature is rejected (401). A body over 1 MiB is rejected (413). Invalid JSON or an invalid payload shape is rejected (400). A missing app secret returns 503.
+- A webhook for a different Instagram account than the configured one is not answered.
+- `live_comments` events are read but never answered (Meta needs separate eligibility for live).
+- Meta's subscription handshake (`GET /webhook`) checks the verify token.
+
+**Whether it is safe to send**
+- A comment older than 7 days (or more than 5 minutes in the future) is not answered.
+- If the author ID or the post ID is missing, nothing is sent, because it could not be deduplicated safely.
+- If the Meta access token, user ID or database is missing, nothing is sent and the Slack report says why.
+- If the comment lookup fails, for example after Meta rejects the token (code 190), the Slack report still contains the comment and post links.
+- A failed post-shortcode lookup does not stop processing.
+
+**No duplicate replies**
+- Every send is reserved in the database before the API call. Repeated webhooks for the same comment send once. This holds when many webhooks arrive at the same time and after the Worker restarts.
+- One response per customer per post, for each flow. A second comment from the same person on the same post is skipped. The same person can still get an answer on a different post. A stress test covers 70 customers commenting repeatedly on one post.
+- Demo and Link are tracked separately, so a person can get one of each on the same post.
+- If another webhook is still sending the DM, this one leaves the public reply to it.
+- A reservation never expires. If Meta's answer is unclear (error, timeout, or no message ID returned), the status becomes `failed_uncertain` and nothing retries it automatically.
+
+**Wording of the public reply**
+- "Check your DMs" is added only after Meta confirms the DM was sent. If the DM failed or was not confirmed, the base public reply goes out alone.
+- If the DM was already sent earlier, a repeat webhook can still post the public reply with the confirmation, without sending the DM again.
+- A selected public reply containing a URL or a DM promise is refused. A DM over 1,000 characters is refused.
+
+**Configuration switches**
+- `enabled: false` stops all processing and Slack reports.
+- `delivery.mode: "dry-run"` drafts replies and reports them without sending.
+- Public replies and DMs can each be switched off.
+- If Slack fails, replies still go out. A missing Slack channel setting is logged and nothing else happens.
+
+**Reply library**
+- A library is validated before it goes live (counts, length, duplicates, link placeholders). Publishing needs the admin token. Rollback restores the previous version. The stored library survives deployments.
+
+## 12. Known limitations and open items
 
 - **Hashtags.** `#demo` alone currently gets no reply because hashtags are ignored for Demo. This was a judgement call, and replying to hashtags (while still ignoring `@mentions` and URLs) is a pending decision.
 - **Link trigger has no tag filtering.** `@link_xyz` and similar can trigger Link. The same `ignoreTagsAndUrls` option could be turned on for it.
@@ -228,7 +274,7 @@ Decisions worth knowing:
 - **DM window.** Meta allows a private reply only within 7 days of the comment, and one private reply per comment.
 - **The Windows path failure** in `tests/refresh-replies.test.js` (section 7).
 
-## 12. Security notes
+## 13. Security notes
 
 - Webhook payloads are accepted only with a valid HMAC signature and a body under 1 MiB.
 - Outbound calls use `redirect: "manual"`. Slack text is escaped and length-limited.
