@@ -52,7 +52,6 @@ If one comment matches both, **Demo wins**. The brand account's own comments are
 | `config/automation.json` | Triggers, links, delivery switches, Slack channel, the whole `demo` block. |
 | `config/reply-library.seed.json` | Starter library used only when the Durable Object is empty. |
 | `scripts/refresh-replies.js` | Generate, publish or roll back a reply library (uses OpenAI, manual only). |
-| `scripts/reply-old-comments.js` | One-off catch-up tool for old comments on one post (dry run by default). |
 | `tests/` | Integration tests that run the real Worker in Miniflare with mocked Meta and Slack. |
 
 ## 3. How a comment is handled
@@ -189,7 +188,7 @@ The Graph API can list comments and the brand's replies without sending anything
 
 **Demo replies.** Edit `demo.publicReplies` and `demo.privateReplies` in the config and deploy. There is no admin route for them.
 
-**Catching up on old comments.** `scripts/reply-old-comments.js` lists comments on one post that asked for the link and have no reply, and can post public replies. It is a dry run unless you pass `--send`. It reads the Instagram token from the `IG_TOKEN` environment variable and records what it sent in `sent-replies.log`. The CSV exports, `sent-replies.log` and `.bak` files in the project folder appear to come from one-off catch-up and audit runs (the original developer should confirm). They are not part of the Worker, they are not in git, and they contain customer usernames and comments, so keep them out of the repository.
+**Old comments.** The Worker only reacts to new webhooks and never backfills. A one-off catch-up script and its CSV exports existed in December 2026 and were deleted on 2026-12-22 because they were no longer needed. They were never committed to git. If a catch-up is ever needed again, list the comments through the Graph API first (section 8) and build a new, reviewed tool. Keep any exports of customer data out of the repository.
 
 **Adding a new trigger word or flow.** Follow how Demo was added:
 1. Add a block to `config/automation.json` (trigger, url, public and private replies).
@@ -235,4 +234,4 @@ Decisions worth knowing:
 - Outbound calls use `redirect: "manual"`. Slack text is escaped and length-limited.
 - The admin routes (`/admin/reply-library`) need the bearer token, compared in constant time.
 - `.gitignore` excludes `.env*` and `.dev.vars*`. A local file named `.env.ig-token` exists in the working folder of the original developer's machine and, despite its name, holds an **OpenAI key**, not an Instagram token. It is not in git. Rotate that key if it has been shared, and do not reuse that file name for credentials.
-- Customer comment text and usernames appear in Slack reports and in the local CSV exports. Treat both as personal data.
+- Customer comment text and usernames appear in Slack reports. Treat them as personal data, and keep any exports outside the repository.
