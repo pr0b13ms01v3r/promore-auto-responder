@@ -2,6 +2,8 @@
 
 A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. Comments from `@promore.cosmetics` are skipped even when they mention `link`. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
+New to the project? Read [docs/PROJECT-GUIDE.md](docs/PROJECT-GUIDE.md) first: architecture, setup, deployment, troubleshooting and history.
+
 ## Demo requests
 
 A comment containing the whole word `demo` (any letter case) gets a public reply and a DM with the demo video link. The keyword, link and reply texts are in the `demo` block of [config/automation.json](config/automation.json); they do not use the stored reply library. Demo and Link responses are deduplicated separately, so one customer can get one of each per post. If a comment contains both words, Demo wins.
