@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that responds to Instagram comments that contain the whole word `link`, ignoring case. `Link!` and `Please send me the link` both qualify. Comments without that word get neither a public reply nor an Instagram DM. Comments from `@promore.cosmetics` are skipped even when they mention `link`. It selects a public reply and a private DM from a stored Promore reply library. Normal webhook processing needs no OpenAI calls.
 
-New to the project? Read [docs/HANDOVER.md](docs/HANDOVER.md) first: architecture, setup, deployment, troubleshooting and history.
+New to the project? Read [docs/PROJECT-GUIDE.md](docs/PROJECT-GUIDE.md) first: architecture, setup, deployment, troubleshooting and history.
 
 ## Demo requests
 

@@ -1,6 +1,6 @@
-# Promore Auto Responder: developer handover
+# Promore Auto Responder: project guide
 
-Start here if you are new to this project. It explains what the system does, how it is built and deployed, how to run and test it, how to change it safely, and how to find out why a comment did not get a reply.
+Start here if you want to understand this project. It explains what the system does, how it is built and deployed, how to run and test it, how to change it safely, and how to find out why a comment did not get a reply.
 
 Other docs: [README.md](../README.md) is the short overview and the credentials table. [Working.md](../Working.md) is the detailed description of the code paths (request lifecycle, delivery guards, ledger). This file adds the history, setup, runbook and open questions. Where they overlap, the code and its tests are the source of truth.
 
