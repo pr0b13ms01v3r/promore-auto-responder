@@ -135,7 +135,7 @@ Meta app setup (confirm the exact screens in the Meta dashboard): the webhook ca
 | `delivery.allowPublicReplies` / `allowPrivateReplies` | Switch each channel on or off. |
 | `links.catalog` | Approved URLs for the Link flow. The first entry whose keyword appears in the comment wins, else `defaultId`. |
 | `notifications.slack` | `enabled` and the `channel` name. |
-| `demo.trigger` | Demo keywords. `ignoreTagsAndUrls: true` means text inside `@mentions`, `#hashtags` and web addresses is ignored before matching, and text is normalised (NFKC) so full-width letters match. |
+| `demo.trigger` | Demo keywords. `ignoreTagsAndUrls: true` means `@mentions` and web addresses are ignored before matching (a `#` is treated as a space, so `#demo` matches), and text is normalised (NFKC) so full-width letters match. |
 | `demo.url` | The demo video link sent in the DM. Must be `https`. |
 | `demo.publicReplies` / `demo.privateReplies` | Reply texts. Public ones must contain no URL and no "we sent you a DM" wording. DMs must contain `{link}` once. |
 
@@ -144,7 +144,7 @@ Changing config means a code change, so it goes through git and deploys like any
 Matching rules (`matchesTrigger` in `src/index.js`):
 - Whole word means the keyword is not touching a letter or digit. `demo!`, `demo.thanks` and "is there a demo of this?" match. `demographic` does not.
 - Demo variants currently listed: demo, demos, demoo, demooo, demonstration, डेमो.
-- The tag/URL stripping applies only where `ignoreTagsAndUrls` is set (Demo). The Link trigger does not have it, so `@link_xyz` currently triggers Link.
+- The @mention/URL stripping applies only where `ignoreTagsAndUrls` is set (Demo). The Link trigger does not have it, so `@link_xyz` currently triggers Link.
 
 ## 7. Running and testing locally
 
@@ -174,7 +174,7 @@ npm run dev -- --local # local Worker; put secrets in an ignored .dev.vars
 Work through these in order:
 1. **Is it the brand account?** Comments from `@promore.cosmetics` are ignored on purpose. Test from another account.
 2. **Did the webhook arrive?** Compare `/health` `verified.lastSeen` with the time of the comment. If it did not move, Meta did not deliver the event (check the Meta webhook subscription and the token; events can also be delayed). The Worker code is not involved in that case.
-3. **Does the text match?** See section 6. A tag, hashtag or URL does not count for Demo.
+3. **Does the text match?** See section 6. An @mention or a URL does not count for Demo (a hashtag does).
 4. **Same person, same post?** Each customer gets one response per flow per post. A second matching comment on the same post is skipped by design.
 5. **Comment older than 7 days?** Meta only allows a private reply within 7 days.
 6. **Is it a collab post or a live comment?** Live comments are ingested but not delivered. Collab posts have not been verified.
@@ -217,7 +217,8 @@ The Graph API can list comments and the brand's replies without sending anything
 | 2026-10-26 to 27 | First version. Keyword match on `link`, AI-drafted replies, guarded Meta sends, atomic per-action reservations, Slack reports. Many fixes for false duplicates and for the webhook account ID versus the sending user ID. |
 | 2026-11-20 | Replaced per-comment AI drafting with the stored reply library (200 public, 200 DM). Public reply now confirms the DM after Meta confirms it. Hardened webhook input and credential handling. |
 | 2026-11-21 | Only whole-word `link` triggers. One response per customer per post. Brand account comments ignored. |
-| 2026-12-21 | **Demo trigger** added (commit `8bc356c`). **Slack reports** moved from two DMs to one channel. **Demo matching** improved (commit `d6b830d`): ignores tags, hashtags and URLs, accepts variants. Production deploys switched to GitHub-driven. |
+| 2026-12-21 | **Demo trigger** added (commit `8bc356c`). **Slack reports** moved from two DMs to one channel. **Demo matching** improved (commit `d6b830d`): ignores @mentions and URLs, accepts variants. Production deploys switched to GitHub-driven. |
+| 2026-12-23 | **Hashtags** now count for Demo: `#demo` gets a reply. Project documentation moved into this README. |
 
 The Demo request came from the client's brief: for every comment saying "Demo", give a public reply and share the demo video link by DM; case must not matter; add it to the existing automation. Slack reports now go only to the channel (no personal DMs).
 
@@ -234,7 +235,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 **Which comments trigger a reply**
 - The keyword must be a whole word, in any letter case. `Demo`, `DEMO please`, `demo!` and "is there a demo of this?" match. `demographic` and `blinking` do not.
 - Demo also matches `demos`, `demoo`, `demooo`, `demonstration` and `डेमो`, and full-width letters such as `Ｄｅｍｏ`.
-- Demo ignores text inside `@mentions`, `#hashtags` and web addresses, so `@demo_store`, `#demo`, `demo.com` and `https://example.com/demo` do nothing.
+- Demo ignores text inside `@mentions` and web addresses, so `@demo_store`, `demo.com` and `https://example.com/demo` do nothing. A hashtag counts as the word, so `#demo` gets a reply.
 - A comment containing both "link" and "demo" gets the Demo flow only.
 - Comments from `@promore.cosmetics` are ignored, whether the webhook or the Meta lookup identifies them.
 - Comments that match nothing still get a "No match" line in Slack.
@@ -275,7 +276,6 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 
 ## 12. Known limitations and open items
 
-- **Hashtags.** `#demo` alone currently gets no reply because hashtags are ignored for Demo. This was a judgement call, and replying to hashtags (while still ignoring `@mentions` and URLs) is a pending decision.
 - **Link trigger has no tag filtering.** `@link_xyz` and similar can trigger Link. The same `ignoreTagsAndUrls` option could be turned on for it.
 - **Closed or failing DMs.** If the DM fails, the public reply goes out without the DM line and the customer never receives the link. Dedupe blocks a retry. A fallback wording in the public reply is not built.
 - **Replies to replies.** A "demo" typed as a reply under another comment is treated like a normal comment. The public reply may be rejected by Instagram while the DM works. This has not been tested live.
