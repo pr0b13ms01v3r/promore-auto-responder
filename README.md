@@ -251,7 +251,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 - Meta's subscription handshake (`GET /webhook`) checks the verify token.
 
 **Whether it is safe to send**
-- A comment older than 7 days (or more than 5 minutes in the future) is not answered.
+- A comment older than 7 days is not answered, because Meta only allows a DM within 7 days.
 - If the author ID or the post ID is missing, nothing is sent, because it could not be deduplicated safely.
 - If the Meta access token, user ID or database is missing, nothing is sent and the Slack report says why.
 - If the comment lookup fails, for example after Meta rejects the token (code 190), the Slack report still contains the comment and post links.
