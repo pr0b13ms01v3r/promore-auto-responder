@@ -259,7 +259,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 
 **No duplicate replies**
 - Every send is reserved in the database before the API call. Repeated webhooks for the same comment send once. This holds when many webhooks arrive at the same time and after the Worker restarts.
-- One response per customer per post, for each flow. A second comment from the same person on the same post is skipped. The same person can still get an answer on a different post. A stress test covers 70 customers commenting repeatedly on one post.
+- One response per customer per post, for each flow. A second comment from the same person on the same post is skipped. The same person can still get an answer on a different post.
 - Demo and Link are tracked separately, so a person can get one of each on the same post.
 - If another webhook is still sending the DM, this one leaves the public reply to it.
 - A reservation never expires. If Meta's answer is unclear (error, timeout, or no message ID returned), the status becomes `failed_uncertain` and nothing retries it automatically.
