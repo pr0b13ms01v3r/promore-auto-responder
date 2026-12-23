@@ -238,7 +238,7 @@ This section is for developers who change the code, the config or the reply text
 Each item below is implemented in the code and covered by a test in `tests/worker.test.js` unless it says otherwise. Section 11 lists what is not handled.
 
 **Which comments trigger a reply**
-- The keyword must be a whole word, in any letter case. `Demo`, `DEMO please`, `demo!` and "is there a demo of this?" match. `demographic` and `blinking` do not.
+- A comment gets a reply if it contains the keyword (for example "demo" or "link") anywhere, as a separate word, in any letter case. `Demo`, `DEMO please`, `demo!` and `can I get a demo?` all match. Words that only contain it, such as `demographic` or `blinking`, do not.
 - Demo also matches `demos`, `demoo`, `demooo`, `demonstration` and `डेमो`, and full-width letters such as `Ｄｅｍｏ`.
 - Demo ignores text inside `@mentions` and web addresses, so `@demo_store`, `demo.com` and `https://example.com/demo` do nothing. A hashtag counts as the word, so `#demo` gets a reply.
 - A comment containing both "link" and "demo" gets the Demo flow only.
