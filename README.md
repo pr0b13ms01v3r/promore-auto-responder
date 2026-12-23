@@ -226,8 +226,6 @@ This section is for developers who change the code, the config or the reply text
 
 **Demo replies.** Edit `demo.publicReplies` and `demo.privateReplies` in the config and deploy. There is no admin route for them.
 
-**Old comments.** The Worker only reacts to new webhooks and never backfills. A one-off catch-up script and its CSV exports existed in December 2026 and were deleted on 2026-12-22 because they were no longer needed. They were never committed to git. If a catch-up is ever needed again, list the comments through the Graph API first (section 8) and build a new, reviewed tool. Keep any exports of customer data out of the repository.
-
 **Adding a new trigger word or flow.** Follow how Demo was added:
 1. Add a block to `config/automation.json` (trigger, url, public and private replies).
 2. In `processComments` (`src/index.js`) decide the flow from the comment text and pass it as `report.flow`.
