@@ -184,6 +184,8 @@ npm run dev -- --local # local Worker; put secrets in an ignored .dev.vars
 
 ## 8. Operating and troubleshooting
 
+The health check and the "I commented and got nothing" checklist are for anyone. The sections after them (checking Instagram, statuses, things that must not change) are for developers.
+
 ### Health check
 `GET /health` returns JSON. Look at:
 - `deliveryMode: "live"` and `sendingEnabled: true` (prerequisites present, library ready; this does **not** test the Meta token).
@@ -217,6 +219,8 @@ The Graph API can list comments and the brand's replies without sending anything
 - The binding name, class name, migration tag and table schemas in `wrangler.jsonc` and the ledger.
 
 ## 9. Maintenance tasks
+
+This section is for developers who change the code, the config or the reply texts.
 
 **Reply library (Link flow).** The 200+200 reply texts live in the Durable Object, not in the code. `config/reply-library.seed.json` is only the starter used when the store is empty. To replace the library, use `npm run replies -- generate <file>` (needs `OPENAI_API_KEY`, makes two OpenAI requests), review the output, then `npm run replies -- publish <file>` with `REPLY_LIBRARY_WORKER_URL` and `REPLY_LIBRARY_ADMIN_TOKEN` set. `npm run replies -- rollback` restores the previous version. Details are in the README.
 
