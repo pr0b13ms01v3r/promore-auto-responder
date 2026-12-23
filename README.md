@@ -21,6 +21,8 @@ There are two triggers:
 | **Link** | whole word `link` (any case) | 200 public + 200 DM templates in the stored reply library | magnetic nail paints collection |
 | **Demo** | whole word `demo`, plus a few variants (section 6) | 5 public + 5 DM texts in `config/automation.json` | a YouTube demo video |
 
+**What is the reply library?** It is the pool of ready-written replies for the Link flow: 200 public replies and 200 DM texts (the DMs contain a `{link}` placeholder that the Worker fills in). For each comment the Worker picks one of each, and the same comment always gets the same texts. A copy of all 200 + 200 is in [config/reply-library.seed.json](config/reply-library.seed.json). The library the Worker actually uses is stored in Cloudflare, so `/health` shows only its size and version date, not the texts. Section 9 explains how it is changed.
+
 If one comment matches both, **Demo wins**. The brand account's own comments are always ignored.
 
 ## 2. Architecture
