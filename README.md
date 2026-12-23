@@ -198,7 +198,7 @@ Work through these in order:
 3. **Does the text match?** See section 6. An @mention or a URL does not count for Demo (a hashtag does).
 4. **Same person, same post?** Each customer gets one response per flow per post. A second matching comment on the same post is skipped by design.
 5. **Comment older than 7 days?** Meta only allows a private reply within 7 days.
-6. **Is it a collab post or a live comment?** Live comments are ingested but not delivered. Collab posts have not been verified.
+6. **Is it a post published by another account, or a live comment?** Posts published by an influencer or any other account (even in collaboration with Promore) get no reply and no DM, because the access token only covers Promore's own account. Comments written during an Instagram Live are received but never answered.
 7. **Read the Slack report.** It shows "Matched" or "No match", the status of the public reply and the DM, and the failed stage with the error. Meta errors read like `Meta HTTP 400, code=…`.
 8. **Token expired?** Code 190 means regenerate the Instagram token (section 5).
 9. **Check the logs.** Cloudflare dashboard, Workers, `promore-auto-responder`, Logs. Useful events: `meta_action_outcome`, `duplicate_skipped`, `repeat_customer_comment_skipped`, `decision_failed`, `comment_skipped`.
@@ -285,7 +285,8 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 - **Burst traffic.** There is no queue. A viral post could send many comments in one batch, and background work has a time limit. Comments cut off after reserving are not retried.
 - **No spam cap per customer.** One person commenting "demo" on many posts gets a DM for each.
 - **No token-expiry alert.** An expired Instagram token shows up as per-comment errors in Slack and nowhere else. `/health` does not test the token.
-- **Collab posts** and live comments are unverified or unsupported.
+- **Posts published by other accounts.** Comments on posts an influencer or other account published, including collaborations with Promore, get no public reply and no DM. The Instagram access token only covers the Promore account, so the responder works only on posts published by `@promore.cosmetics`.
+- **Live stream comments** are received but never answered, by design.
 - **Language.** Replies are English only. Variants beyond the keyword list (for example `d3mo`) do not match.
 - **DM window.** Meta allows a private reply only within 7 days of the comment, and one private reply per comment.
 - **The Windows path failure** in `tests/refresh-replies.test.js` (section 7).
