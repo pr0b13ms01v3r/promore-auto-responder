@@ -64,7 +64,7 @@ Full detail is in [Working.md](Working.md). In short, for each comment event:
 2. Skip comments from ignored usernames (`promore.cosmetics`) or from the sending account.
 3. Decide the flow: Demo if the Demo trigger matches, else Link if the Link trigger matches, else skip (Slack still gets a "No match" report).
 4. Pick replies. The choice is a hash of the comment ID, so a repeated webhook picks the same texts.
-5. In **live** mode, run the eligibility checks: right account, the comment is looked up on Meta, it is under 7 days old, and the author and post IDs are known.
+5. In **live** mode, run the eligibility checks: right account, a normal `comments` event (not `live_comments`), the comment is looked up on Meta, it is under 7 days old, and the author and post IDs are known.
 6. **Claim** the response for this customer on this post. If this customer already has a response on this post (for the same flow), stop. This is the "one reply per person per post" rule.
 7. **Reserve and send the DM**, then **reserve and send the public reply**. Each send reserves `(comment_id, action)` first. Reservations never expire, so there is at most one attempt per comment and action. An unclear failure becomes `failed_uncertain` and is never retried automatically.
 8. Post the Slack report.
@@ -246,6 +246,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 **Webhook safety**
 - A webhook with a missing or wrong signature is rejected (401). A body over 1 MiB is rejected (413). Invalid JSON or an invalid payload shape is rejected (400). A missing app secret returns 503.
 - A webhook for a different Instagram account than the configured one is not answered.
+- `live_comments` events are read but never answered (Meta needs separate eligibility for live).
 - Meta's subscription handshake (`GET /webhook`) checks the verify token.
 
 **Whether it is safe to send**
@@ -285,6 +286,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 - **No spam cap per customer.** One person commenting "demo" on many posts gets a DM for each.
 - **No token-expiry alert.** An expired Instagram token shows up as per-comment errors in Slack and nowhere else. `/health` does not test the token.
 - **Posts published by other accounts.** Comments on posts an influencer or other account published, including collaborations with Promore, get no public reply and no DM. The Instagram access token only covers the Promore account, so the responder works only on posts published by `@promore.cosmetics`.
+- **Live stream comments** are received but never answered, by design.
 - **Language.** Replies are English only. Variants beyond the keyword list (for example `d3mo`) do not match.
 - **DM window.** Meta allows a private reply only within 7 days of the comment, and one private reply per comment.
 - **The Windows path failure** in `tests/refresh-replies.test.js` (section 7).
