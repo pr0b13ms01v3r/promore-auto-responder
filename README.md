@@ -241,7 +241,6 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 - A comment gets a reply if it contains the keyword (for example "demo" or "link") anywhere, as a separate word, in any letter case. `Demo`, `DEMO please`, `demo!` and `can I get a demo?` all match. Words that only contain it, such as `demographic` or `blinking`, do not.
 - Demo also matches `demos`, `demoo`, `demooo`, `demonstration` and `डेमो`, and full-width letters such as `Ｄｅｍｏ`.
 - Demo ignores text inside `@mentions` and web addresses, so `@demo_store`, `demo.com` and `https://example.com/demo` do nothing. A hashtag counts as the word, so `#demo` gets a reply.
-- A comment containing both "link" and "demo" gets the Demo flow only.
 - Comments from `@promore.cosmetics` are ignored, whether the webhook or the Meta lookup identifies them.
 - Comments that match nothing still get a "No match" line in Slack.
 
