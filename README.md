@@ -4,7 +4,7 @@ A Cloudflare Worker that replies to Instagram comments for `@promore.cosmetics`.
 
 Deeper detail on the code paths (request lifecycle, delivery guards, ledger) is in [Working.md](Working.md). Where this page and the code disagree, the code and its tests are right.
 
-**Contents:** 1 What it does · 2 Architecture · 3 How a comment is handled · 4 Environments and deployment · 5 Credentials · 6 Configuration · 7 Running and testing locally · 8 Operating and troubleshooting · 9 Maintenance tasks · 10 History · 11 Edge cases handled · 12 Known limitations · 13 Security notes
+**Contents:** 1 What it does · 2 Architecture · 3 How a comment is handled · 4 Environments and deployment · 5 Credentials · 6 Configuration · 7 Running and testing locally · 8 Operating and troubleshooting · 9 Maintenance tasks · 10 Edge cases handled · 11 Known limitations · 12 Security notes
 
 ## 1. What it does
 
@@ -210,27 +210,9 @@ The Graph API can list comments and the brand's replies without sending anything
 4. Add the new flow name to the allowed scopes in `claimPostResponse` in the ledger. This keeps each flow's one-per-person-per-post claim separate. Existing Link rows use the bare media ID, so they stay valid.
 5. Add a test next to the Demo test in `tests/worker.test.js`, then `npm test`.
 
-## 10. History: how it got here
+## 10. Edge cases that are handled
 
-| Date | What |
-| --- | --- |
-| 2026-10-26 to 27 | First version. Keyword match on `link`, AI-drafted replies, guarded Meta sends, atomic per-action reservations, Slack reports. Many fixes for false duplicates and for the webhook account ID versus the sending user ID. |
-| 2026-11-20 | Replaced per-comment AI drafting with the stored reply library (200 public, 200 DM). Public reply now confirms the DM after Meta confirms it. Hardened webhook input and credential handling. |
-| 2026-11-21 | Only whole-word `link` triggers. One response per customer per post. Brand account comments ignored. |
-| 2026-12-21 | **Demo trigger** added (commit `8bc356c`). **Slack reports** moved from two DMs to one channel. **Demo matching** improved (commit `d6b830d`): ignores @mentions and URLs, accepts variants. Production deploys switched to GitHub-driven. |
-| 2026-12-23 | **Hashtags** now count for Demo: `#demo` gets a reply. Project documentation moved into this README. |
-
-The Demo request came from the client's brief: for every comment saying "Demo", give a public reply and share the demo video link by DM; case must not matter; add it to the existing automation. Slack reports now go only to the channel (no personal DMs).
-
-Decisions worth knowing:
-- **One flow per comment, Demo first.** A comment with both "link" and "demo" gets only the demo link.
-- **Demo and Link are tracked separately** per customer per post, so one customer can get one of each on the same post.
-- **No AI at runtime.** Keyword matching is predictable and free. An optional AI intent check was discussed. The suggested design is keywords first, then AI only on non-matching comments in report-only mode so accuracy can be measured before it is allowed to send.
-- **Public replies never contain a link or a "sent you a DM" promise** unless the DM was confirmed. The validators enforce this.
-
-## 11. Edge cases that are handled
-
-Each item below is implemented in the code and covered by a test in `tests/worker.test.js` unless it says otherwise. Section 12 lists what is not handled.
+Each item below is implemented in the code and covered by a test in `tests/worker.test.js` unless it says otherwise. Section 11 lists what is not handled.
 
 **Which comments trigger a reply**
 - The keyword must be a whole word, in any letter case. `Demo`, `DEMO please`, `demo!` and "is there a demo of this?" match. `demographic` and `blinking` do not.
@@ -274,7 +256,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 **Reply library**
 - A library is validated before it goes live (counts, length, duplicates, link placeholders). Publishing needs the admin token. Rollback restores the previous version. The stored library survives deployments.
 
-## 12. Known limitations and open items
+## 11. Known limitations and open items
 
 - **Link trigger has no tag filtering.** `@link_xyz` and similar can trigger Link. The same `ignoreTagsAndUrls` option could be turned on for it.
 - **Closed or failing DMs.** If the DM fails, the public reply goes out without the DM line and the customer never receives the link. Dedupe blocks a retry. A fallback wording in the public reply is not built.
@@ -287,7 +269,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 - **DM window.** Meta allows a private reply only within 7 days of the comment, and one private reply per comment.
 - **The Windows path failure** in `tests/refresh-replies.test.js` (section 7).
 
-## 13. Security notes
+## 12. Security notes
 
 - Webhook payloads are accepted only with a valid HMAC signature and a body under 1 MiB.
 - Outbound calls use `redirect: "manual"`. Slack text is escaped and length-limited.
