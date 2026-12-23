@@ -267,7 +267,7 @@ Each item below is implemented in the code and covered by a test in `tests/worke
 **Wording of the public reply**
 - "Check your DMs" is added only after Meta confirms the DM was sent. If the DM failed or was not confirmed, the base public reply goes out alone.
 - If the DM was already sent earlier, a repeat webhook can still post the public reply with the confirmation, without sending the DM again.
-- A public reply is never sent if it contains a link or says "we sent you a DM". The "check your DMs" line is added only after the DM is confirmed. A DM longer than 1,000 characters is not sent.
+- A public reply is never sent if it contains a link or says "we sent you a DM". The "check your DMs" line is added only after the DM is confirmed.
 
 **Configuration switches**
 - `enabled: false` stops all processing and Slack reports.
