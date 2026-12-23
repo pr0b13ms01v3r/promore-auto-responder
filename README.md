@@ -86,10 +86,29 @@ There is no separate staging Worker. Local development uses Miniflare with mocke
 
 **Pushing to `main` deploys to production.** Cloudflare Workers Builds is connected to the GitHub repo and deploys a few minutes (about 90 seconds in practice) after the push.
 
-Safe workflow:
-1. Branch off `main`, make the change, run `npm test`.
-2. Push the branch and open a pull request.
-3. Merge to `main`. Check `/health` after about two minutes (section 8 shows what to look for).
+**This section is for developers who change the code or the config.** If you only want to understand the project, you can skip it.
+
+How to make a change safely. Do every step in a terminal opened in the project folder, the one that contains `package.json` (see section 7 for setup):
+
+1. **Get the latest code and make a branch:**
+   ```sh
+   git checkout main
+   git pull
+   git checkout -b my-change      # use any short name that describes the change
+   ```
+2. **Make your change** in `src/`, `config/` or the docs.
+3. **Run the tests locally** and check they pass (what to expect is in section 7):
+   ```sh
+   npm test
+   ```
+4. **Commit and push your branch:**
+   ```sh
+   git add <the files you changed>
+   git commit -m "Describe the change"
+   git push -u origin my-change
+   ```
+5. **Open a pull request** on GitHub (the link appears in the `git push` output) and merge it into `main`. Merging deploys to production.
+6. **Check it deployed.** Wait about two minutes, then open the health URL above. Section 8 explains what to look for.
 
 To roll back, revert the commit on `main` and push. A manual deploy from a Cloudflare-authenticated machine is `npm run deploy`.
 
@@ -148,7 +167,9 @@ Matching rules (`matchesTrigger` in `src/index.js`):
 
 ## 7. Running and testing locally
 
-Requirements: Node.js 24 and npm.
+Requirements: Node.js 24 and npm (check with `node -v`).
+
+Run these commands in a terminal opened **inside the project folder**, the one that contains `package.json`. In VS Code that is Terminal, then New Terminal, after opening the folder. Run `npm ci` once to install the dependencies. `npm test` builds the Worker and runs the tests in about a minute. Nothing is sent to Instagram or Slack.
 
 ```sh
 npm ci
