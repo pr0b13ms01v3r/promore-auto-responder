@@ -84,7 +84,7 @@ There is no separate staging Worker. Local development uses Miniflare with mocke
 
 ### Deployment
 
-**Pushing to `main` deploys to production.** Cloudflare Workers Builds is connected to the GitHub repo and deploys a few minutes (about 90 seconds in practice) after the push. Verified on 2026-12-21.
+**Pushing to `main` deploys to production.** Cloudflare Workers Builds is connected to the GitHub repo and deploys a few minutes (about 90 seconds in practice) after the push.
 
 Safe workflow:
 1. Branch off `main`, make the change, run `npm test`.
